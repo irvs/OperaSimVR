@@ -21,6 +21,10 @@ public class PreviewForCruise : MonoBehaviour
     public float RotationSmoothing = 8f;
     public List<(DateTime time, Vector3 position)> PlanPositon;///for evaluate///
 
+    [Header("関節設定")]
+    [Tooltip("DumpVesselSubscriber の AngleOfSwing / AngleOfVessel をプレビューモデルに反映する")]
+    public bool CopyJointFromMachine = true;
+
     // ---------------------------
     // 内部オブジェクト
     // ---------------------------
@@ -33,6 +37,10 @@ public class PreviewForCruise : MonoBehaviour
     PoseSubscriber MachinePoseSubscriber;
     PathSubscriber PathSub;
     ModeSelector mode;
+
+    // 関節反映用 (実機の角度取得元 / プレビュー側の関節)
+    DumpVesselSubscriber MachineVessel;
+    Transform previewSwing, previewVessel;
 
     // ---------------------------
     // 過去位置記録用
@@ -58,6 +66,63 @@ public class PreviewForCruise : MonoBehaviour
 
         FieldManager = SelectorObject.GetComponent<FieldMainManager>();
         PlanPositon = new List<(DateTime, Vector3)>();///for evaluate///
+
+        // 実機の DumpVesselSubscriber が動かしている関節と同名の関節をプレビュー側から探す
+        MachineVessel = SubscriberObject.GetComponent<DumpVesselSubscriber>();
+        if (MachineVessel != null)
+        {
+            if (MachineVessel.SwingObject != null)
+                previewSwing = FindChildRecursive(transform, MachineVessel.SwingObject.name);
+            if (MachineVessel.VesselObject != null)
+                previewVessel = FindChildRecursive(transform, MachineVessel.VesselObject.name);
+        }
+    }
+
+    // ---------------------------
+    // DumpVesselSubscriber が受信した旋回角・荷台角を、同じ計算式でプレビューモデルに反映
+    // ---------------------------
+    void CopyJoints()
+    {
+        if (MachineVessel == null) return;
+
+        float swing = MachineVessel.AngleOfSwing;
+        float vesselAngle = MachineVessel.AngleOfVessel;
+        Quaternion root = transform.rotation;
+        Vector3 rootEuler = root.eulerAngles;
+
+        if (MachineVessel.JointSelection == DumpVesselSubscriber.JointOption.SwingAndVessel)
+        {
+            if (MachineVessel.AddOrRemove)
+            {
+                if (previewSwing != null)
+                    previewSwing.rotation = root * Quaternion.Euler(rootEuler.x, swing, rootEuler.z);
+                if (previewVessel != null)
+                    previewVessel.rotation = root * Quaternion.Euler(vesselAngle, swing, rootEuler.z);
+            }
+            else
+            {
+                if (previewSwing != null)
+                    previewSwing.rotation = Quaternion.Inverse(root) * Quaternion.Euler(rootEuler.x, swing, rootEuler.z);
+                if (previewVessel != null)
+                    previewVessel.rotation = Quaternion.Inverse(root) * Quaternion.Euler(vesselAngle, swing, rootEuler.z);
+            }
+        }
+        else if (MachineVessel.JointSelection == DumpVesselSubscriber.JointOption.VesselOnly)
+        {
+            if (previewVessel != null)
+                previewVessel.rotation = root * Quaternion.Euler(vesselAngle, swing, rootEuler.z);
+        }
+    }
+
+    static Transform FindChildRecursive(Transform parent, string childName)
+    {
+        foreach (Transform child in parent)
+        {
+            if (child.name == childName) return child;
+            Transform found = FindChildRecursive(child, childName);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     void Update()
@@ -126,6 +191,11 @@ public class PreviewForCruise : MonoBehaviour
                                    1f - Mathf.Exp(-RotationSmoothing * Time.deltaTime))
                 : targetRot;
         }
+
+        // ---------------------------
+        // 関節角度を実機と同じにする
+        // ---------------------------
+        if (CopyJointFromMachine) CopyJoints();
 
         PlanPositon.Add(
            (DateTime.UtcNow, new Vector3 (previewPos.x, previewPos.y, previewPos.z))
