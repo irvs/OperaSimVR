@@ -131,7 +131,11 @@ public class PoseSubscriber : MonoBehaviour
                 targetObject.transform.eulerAngles = chenged_orientation;
             }
         }
-        MapMachinePosition = new Vector3(NewPosition.x - OffsetX, NewPosition.y - OffsetY, NewPosition.z - OffsetZ) + new Vector3(Reference.transform.position.x, 0, Reference.transform.position.z);
+        // WorldToMap == false のとき、トピックは既にmap座標なのでオフセットを引かない
+        Vector3 MapLocalPosition = (WorldToMap == true)
+            ? new Vector3(NewPosition.x - OffsetX, NewPosition.y - OffsetY, NewPosition.z - OffsetZ)
+            : new Vector3(NewPosition.x, NewPosition.y - OffsetY, NewPosition.z);
+        MapMachinePosition = MapLocalPosition + new Vector3(Reference.transform.position.x, 0, Reference.transform.position.z);
         MapMachineRotation = Quaternion.Euler(chenged_orientation);
     }
 }
