@@ -11,6 +11,14 @@ public class PreviewForCruise : MonoBehaviour
     public float historyDuration = 2.0f; // 過去2秒で速度計算
     public float historyInterval = 0.5f;  // 0.5秒ごとに位置を記録
     public bool Reset;
+
+    [Header("回転設定")]
+    [Tooltip("モデルの前方向が+Zでない場合の補正角 (deg)")]
+    public float RotationOffsetY = 0f;
+    [Tooltip("接線を求める際に前後へ進む距離 (m)")]
+    public float TangentLookDistance = 1.0f;
+    [Tooltip("回転の追従速度 (0で即時)")]
+    public float RotationSmoothing = 8f;
     public List<(DateTime time, Vector3 position)> PlanPositon;///for evaluate///
 
     // ---------------------------
@@ -104,6 +112,21 @@ public class PreviewForCruise : MonoBehaviour
         // モデルを未来位置に移動
         // ---------------------------
         targetObject.transform.position = previewPos;
+
+        // ---------------------------
+        // 経路の接線方向を向くように回転
+        // ---------------------------
+        Vector3 tangent = GetPathTangent(previewIndex, PathSub.PathPoints);
+        if (tangent.sqrMagnitude > 1e-6f)
+        {
+            Quaternion targetRot = Quaternion.LookRotation(tangent, Vector3.up)
+                                 * Quaternion.Euler(0f, RotationOffsetY, 0f);
+            targetObject.transform.rotation = (RotationSmoothing > 0f)
+                ? Quaternion.Slerp(targetObject.transform.rotation, targetRot,
+                                   1f - Mathf.Exp(-RotationSmoothing * Time.deltaTime))
+                : targetRot;
+        }
+
         PlanPositon.Add(
            (DateTime.UtcNow, new Vector3 (previewPos.x, previewPos.y, previewPos.z))
        );///for evaluate///
@@ -169,5 +192,33 @@ public class PreviewForCruise : MonoBehaviour
         }
 
         return path.Count - 1; // 経路の最後
+    }
+
+    // ---------------------------
+    // 指定インデックスにおける経路の接線（水平面）を返す
+    // 前後に TangentLookDistance だけ離れた点を使い、点の密集やノイズに強くする
+    // ---------------------------
+    Vector3 GetPathTangent(int index, List<Vector3> path)
+    {
+        Vector3 center = path[index];
+
+        // 後方の点
+        int back = index;
+        while (back > 0 && HorizontalDistance(path[back], center) < TangentLookDistance) back--;
+
+        // 前方の点
+        int fwd = index;
+        while (fwd < path.Count - 1 && HorizontalDistance(path[fwd], center) < TangentLookDistance) fwd++;
+
+        Vector3 dir = path[fwd] - path[back];
+        dir.y = 0f;
+        return dir.normalized;
+    }
+
+    static float HorizontalDistance(Vector3 a, Vector3 b)
+    {
+        float dx = a.x - b.x;
+        float dz = a.z - b.z;
+        return Mathf.Sqrt(dx * dx + dz * dz);
     }
 }
