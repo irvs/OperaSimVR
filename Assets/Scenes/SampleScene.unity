@@ -28710,7 +28710,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 4b354d3fe1d9108458de85abd9ce62b3, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  topicName: /joint_path_pla
+  topicName: /output/zx200_joint_plan
   Obtained: 0
 --- !u!4 &3551451264562611648 stripped
 Transform:
