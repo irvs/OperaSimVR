@@ -1,65 +1,122 @@
 ﻿using System.Collections.Generic;
 using UnityEngine;
-using Unity.Robotics.ROSTCPConnector;
-using RosMessageTypes.Nav;
 
+// PathSubscriber が受信した plan の軌道を LineRenderer で表示する
+// 機体オブジェクト（PathSubscriber と同じ GameObject）にアタッチして使う
 public class PathWriter : MonoBehaviour
 {
+    [Header("表示設定")]
+    [Tooltip("plan の軌道を表示するかどうか")]
+    public bool ShowPath = true;
+    [Tooltip("PlayMode で表示する")]
+    public bool ShowInPlayMode = true;
+    [Tooltip("PreviewAndPlay で表示する")]
+    public bool ShowInPreviewAndPlay = true;
+
+    [Header("高さ設定")]
+    [Tooltip("軌道の高さを地形に合わせる")]
+    public bool FollowTerrain = true;
+    [Tooltip("地形からの浮かせ量 (m)")]
+    public float HeightAboveTerrain = 0.2f;
+
+    [Header("線の見た目")]
+    public float LineWidth = 0.2f;
+    public Color StartColor = Color.red;
+    public Color EndColor = Color.green;
+
+    [Header("位置オフセット")]
     public float offset_x = 0;
     public float offset_y = 0;
     public float offset_z = 0;
+
+    [Tooltip("PathSubscriber を持つオブジェクト（空なら自身）")]
+    public GameObject SubscriberObject;
     public List<Vector3> path_list = new List<Vector3>();
-    private List<Quaternion> path_angular_list = new List<Quaternion>();
-    private LineRenderer lineRenderer;
+
+    LineRenderer lineRenderer;
+    GameObject lineObject;
     GameObject Reference;
     PathSubscriber PathSub;
-    public GameObject SubscriberObject;
+    ModeSelector mode;
+    FieldMainManager FieldManager;
 
-    // Start is called before the first frame update
     void Start()
     {
+        if (SubscriberObject == null) SubscriberObject = gameObject;
         PathSub = SubscriberObject.GetComponent<PathSubscriber>();
-        //
-        lineRenderer = gameObject.AddComponent<LineRenderer>();
-        // LineRendererの設定
-        lineRenderer.positionCount = path_list.Count;  // 頂点の数を設定
-        lineRenderer.startWidth = 0.1f;  // 線の太さ（開始）
-        lineRenderer.endWidth = 0.1f;    // 線の太さ（終了）
-        lineRenderer.material = new Material(Shader.Find("Sprites/Default"));  // マテリアル設定（デフォルトのシェーダ）
-        lineRenderer.startColor = Color.red; // 線の開始色
-        lineRenderer.endColor = Color.green; // 線の終了色
 
+        GameObject selector = GameObject.Find("FieldManager");
+        if (selector != null)
+        {
+            mode = selector.GetComponent<ModeSelector>();
+            FieldManager = selector.GetComponent<FieldMainManager>();
+        }
         Reference = GameObject.Find("MapReferencePoint");
 
-        // 各座標をLineRendererに設定
-        for (int i = 0; i < path_list.Count; i++)
-        {
-            lineRenderer.SetPosition(i, path_list[i]);
-        }
-
+        // 機体の Transform の影響を受けないよう、ワールド座標で描く専用オブジェクトを作る
+        lineObject = new GameObject(name + "_PlanPath");
+        lineRenderer = lineObject.AddComponent<LineRenderer>();
+        lineRenderer.useWorldSpace = true;
+        lineRenderer.positionCount = 0;
+        lineRenderer.material = new Material(Shader.Find("Sprites/Default"));
+        ApplyLineStyle();
     }
+
+    void OnDestroy()
+    {
+        if (lineObject != null) Destroy(lineObject);
+    }
+
+    void OnDisable()
+    {
+        if (lineRenderer != null) lineRenderer.enabled = false;
+    }
+
     void Update()
     {
-        if (PathSub == null || PathSub.PathPoints.Count < 2) return;
+        bool visible = ShowPath && IsTargetMode()
+                       && PathSub != null && PathSub.PathPoints.Count >= 2;
+        lineRenderer.enabled = visible;
+        if (!visible) return;
+
+        ApplyLineStyle();
         WritePath(PathSub.PathPoints);
+    }
+
+    bool IsTargetMode()
+    {
+        if (mode == null) return true;
+        if (mode.WhichMode == ModeSelector.ModeOption.PlayMode) return ShowInPlayMode;
+        if (mode.WhichMode == ModeSelector.ModeOption.PreviewAndPlay) return ShowInPreviewAndPlay;
+        return false;
+    }
+
+    void ApplyLineStyle()
+    {
+        lineRenderer.startWidth = LineWidth;
+        lineRenderer.endWidth = LineWidth;
+        lineRenderer.startColor = StartColor;
+        lineRenderer.endColor = EndColor;
     }
 
     void WritePath(List<Vector3> PathPoints)
     {
         path_list.Clear();
-        path_angular_list.Clear();
-        path_list = new List<Vector3>(PathPoints);
-       // Debug.Log($"Received path with {msg.poses.Length} waypoints"); // 受信したパスのデータを表示
+        Vector3 refPos = Reference != null ? Reference.transform.position : Vector3.zero;
+        Vector3 offset = new Vector3(offset_x, offset_y, offset_z);
+        Terrain terrain = FieldManager != null ? FieldManager.terrain : null;
 
-        Vector3 refPos = Reference.transform.position;
-        for (int i = 0; i < path_list.Count; i++)
+        foreach (Vector3 p in PathPoints)
         {
-            path_list[i] += refPos + new Vector3(offset_x, offset_y, offset_z);
+            Vector3 pos = p + refPos + offset;
+            if (FollowTerrain && terrain != null)
+            {
+                pos.y = terrain.SampleHeight(pos) + terrain.transform.position.y + HeightAboveTerrain + offset_y;
+            }
+            path_list.Add(pos);
         }
+
         lineRenderer.positionCount = path_list.Count;
-        for (int i = 0; i < path_list.Count; i++)
-        {
-            lineRenderer.SetPosition(i, path_list[i]);
-        }
+        lineRenderer.SetPositions(path_list.ToArray());
     }
 }

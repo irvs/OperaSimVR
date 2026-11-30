@@ -24068,6 +24068,9 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 89247410082738793, guid: 4ac80a83c71b86d40a9e3d020e4aefb6, type: 3}
       insertIndex: -1
       addedObject: {fileID: 1816949952}
+    - targetCorrespondingSourceObject: {fileID: 89247410082738793, guid: 4ac80a83c71b86d40a9e3d020e4aefb6, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 1816949962}
   m_SourcePrefab: {fileID: 100100000, guid: 4ac80a83c71b86d40a9e3d020e4aefb6, type: 3}
 --- !u!1 &1816949935 stripped
 GameObject:
@@ -24198,6 +24201,31 @@ MonoBehaviour:
   offset_x: 0
   offset_y: 0
   offset_z: 0
+--- !u!114 &1816949962
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1816949935}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 4270dfaa6ba27d144916c43fc2b69e4b, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  ShowPath: 1
+  ShowInPlayMode: 1
+  ShowInPreviewAndPlay: 1
+  FollowTerrain: 1
+  HeightAboveTerrain: 0.2
+  LineWidth: 0.2
+  StartColor: {r: 1, g: 0, b: 0, a: 1}
+  EndColor: {r: 0, g: 1, b: 0, a: 1}
+  offset_x: 0
+  offset_y: 0
+  offset_z: 0
+  SubscriberObject: {fileID: 0}
+  path_list: []
 --- !u!1 &1833986909
 GameObject:
   m_ObjectHideFlags: 0
@@ -30671,6 +30699,9 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 89247410082738793, guid: 4ac80a83c71b86d40a9e3d020e4aefb6, type: 3}
       insertIndex: -1
       addedObject: {fileID: 8805772978195839608}
+    - targetCorrespondingSourceObject: {fileID: 89247410082738793, guid: 4ac80a83c71b86d40a9e3d020e4aefb6, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 8805772978195839618}
   m_SourcePrefab: {fileID: 100100000, guid: 4ac80a83c71b86d40a9e3d020e4aefb6, type: 3}
 --- !u!1 &8805772978195839601 stripped
 GameObject:
@@ -30787,6 +30818,31 @@ MonoBehaviour:
   offset_x: 0
   offset_y: 0
   offset_z: 0
+--- !u!114 &8805772978195839618
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8805772978195839601}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 4270dfaa6ba27d144916c43fc2b69e4b, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  ShowPath: 1
+  ShowInPlayMode: 1
+  ShowInPreviewAndPlay: 1
+  FollowTerrain: 1
+  HeightAboveTerrain: 0.2
+  LineWidth: 0.2
+  StartColor: {r: 1, g: 0, b: 0, a: 1}
+  EndColor: {r: 0, g: 1, b: 0, a: 1}
+  offset_x: 0
+  offset_y: 0
+  offset_z: 0
+  SubscriberObject: {fileID: 0}
+  path_list: []
 --- !u!1001 &9193752695730317206
 PrefabInstance:
   m_ObjectHideFlags: 0
