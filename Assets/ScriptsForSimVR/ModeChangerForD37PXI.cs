@@ -29,7 +29,7 @@ public class ModeChangerForD37PXI0 : MonoBehaviour
     ModeSelector.ModeOption CurrentMode;
     public GameObject PreviewObject;
     GameObject PrevObject;
-    PrevForBackhoe PrevForBackhoe;
+    PreviewForCruise PreviewForCruise;
 
     void Start()
     {
@@ -37,11 +37,11 @@ public class ModeChangerForD37PXI0 : MonoBehaviour
         
         Bulldozer = this.gameObject;
         //crawler&position
-        DiffDriveController = Bulldozer.GetComponent<DiffDriveController>();
-        PoseStampedPublisher = Bulldozer.transform.Find("base_link").gameObject.GetComponent<PoseStampedPublisher>();
+        // DiffDriveController = Bulldozer.GetComponent<DiffDriveController>();
+        // PoseStampedPublisher = Bulldozer.transform.Find("base_link").gameObject.GetComponent<PoseStampedPublisher>();
         PoseSubscriber = Bulldozer.GetComponent<PoseSubscriber>();
         
-        Rigidbody = Bulldozer.GetComponent<Rigidbody>();
+        // Rigidbody = Bulldozer.GetComponent<Rigidbody>();
 
         //arm
         // JointStatePublisher = Bulldozer.GetComponent<JointStatePublisher>();
@@ -76,11 +76,11 @@ public class ModeChangerForD37PXI0 : MonoBehaviour
         if (mode.WhichMode == ModeSelector.ModeOption.NormalModeSimulator) //simlator
         {
             //crawler&position
-            DiffDriveController.enabled = true;
-            PoseStampedPublisher.enabled = true;
+            // DiffDriveController.enabled = true;
+            // PoseStampedPublisher.enabled = true;
             PoseSubscriber.enabled = false;
 
-            Rigidbody.isKinematic = false;
+            // Rigidbody.isKinematic = false;
             //arm
             // JointStatePublisher.enabled = true;
             // Com3FrontController.enabled = true;
@@ -97,7 +97,7 @@ public class ModeChangerForD37PXI0 : MonoBehaviour
             // JointPosController_arm.JointChangeSW = true;
             // JointPosController_bucket.JointChangeSW = true;
 
-            ArticulationBody_base.enabled = true;
+            // ArticulationBody_base.enabled = true;
             ArticulationBody_body.enabled = true;
             ArticulationBody_blade_arm_cylinder.enabled = true;
             ArticulationBody_blade_arm_piston.enabled = true;
@@ -110,11 +110,11 @@ public class ModeChangerForD37PXI0 : MonoBehaviour
         if (mode.WhichMode == ModeSelector.ModeOption.PlayMode || mode.WhichMode == ModeSelector.ModeOption.PreviewAndPlay)//visualization
         {
             //crawler&position
-            DiffDriveController.enabled = false;
-            PoseStampedPublisher.enabled = false;
+            // DiffDriveController.enabled = false;
+            // PoseStampedPublisher.enabled = false;
             PoseSubscriber.enabled = true;
 
-            Rigidbody.isKinematic = true;
+            // Rigidbody.isKinematic = true;
             //arm
             // JointStatePublisher.enabled = false;
             // Com3FrontController.enabled = false;
@@ -131,7 +131,7 @@ public class ModeChangerForD37PXI0 : MonoBehaviour
             // JointPosController_arm.JointChangeSW = false;
             // JointPosController_bucket.JointChangeSW = false;
 
-            ArticulationBody_base.enabled = false;
+            // ArticulationBody_base.enabled = false;
             ArticulationBody_body.enabled = false;
             ArticulationBody_blade_arm_cylinder.enabled = false;
             ArticulationBody_blade_arm_piston.enabled = false;
@@ -153,11 +153,11 @@ public class ModeChangerForD37PXI0 : MonoBehaviour
         if (mode.WhichMode == ModeSelector.ModeOption.PreviewModeForTeleop) //simlator+controller
         {
             //crawler&position
-            DiffDriveController.enabled = false;
-            PoseStampedPublisher.enabled = false;
+            // DiffDriveController.enabled = false;
+            // PoseStampedPublisher.enabled = false;
             PoseSubscriber.enabled = false;
 
-            Rigidbody.isKinematic = false;
+            // Rigidbody.isKinematic = false;
             //arm
             // JointStatePublisher.enabled = false;
             // Com3FrontController.enabled = false;
@@ -174,7 +174,7 @@ public class ModeChangerForD37PXI0 : MonoBehaviour
             // JointPosController_arm.JointChangeSW = false;
             // JointPosController_bucket.JointChangeSW = false;
 
-            ArticulationBody_base.enabled = true;
+            // ArticulationBody_base.enabled = true;
             ArticulationBody_body.enabled = true;
             ArticulationBody_blade_arm_cylinder.enabled = true;
             ArticulationBody_blade_arm_piston.enabled = true;
@@ -188,11 +188,11 @@ public class ModeChangerForD37PXI0 : MonoBehaviour
         if (mode.WhichMode == ModeSelector.ModeOption.PreviewAR)//visualization
         {
             //crawler&position
-            DiffDriveController.enabled = false;
-            PoseStampedPublisher.enabled = false;
+            // DiffDriveController.enabled = false;
+            // PoseStampedPublisher.enabled = false;
             PoseSubscriber.enabled = true;
 
-            Rigidbody.isKinematic = true;
+            // Rigidbody.isKinematic = true;
             //arm
             // JointStatePublisher.enabled = false;
             // Com3FrontController.enabled = false;
@@ -209,7 +209,7 @@ public class ModeChangerForD37PXI0 : MonoBehaviour
             // JointPosController_arm.JointChangeSW = false;
             // JointPosController_bucket.JointChangeSW = false;
 
-            ArticulationBody_base.enabled = false;
+            // ArticulationBody_base.enabled = false;
             ArticulationBody_body.enabled = false;
             ArticulationBody_blade_arm_cylinder.enabled = false;
             ArticulationBody_blade_arm_piston.enabled = false;
@@ -234,8 +234,8 @@ public class ModeChangerForD37PXI0 : MonoBehaviour
     void InitializePreviewmodel()
     {
         PrevObject = Instantiate(PreviewObject, this.gameObject.transform.position + new Vector3(0, HeightOffset, 0), this.gameObject.transform.rotation);
-        PrevForBackhoe = PrevObject.GetComponent<PrevForBackhoe>();
-        PrevForBackhoe.SubscriberObject = this.gameObject;
-        PrevForBackhoe.enabled = true;
+        PreviewForCruise = PrevObject.GetComponent<PreviewForCruise>();
+        PreviewForCruise.SubscriberObject = this.gameObject;
+        PreviewForCruise.enabled = true;
     }
 }
