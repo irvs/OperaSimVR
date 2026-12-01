@@ -29,8 +29,13 @@ public class DumpVesselSubscriber : MonoBehaviour
     int SwingInverter = 1;
     int VesselInverter = 1;
 
+    [Tooltip("未使用（旧実装の名残）。回転は親に対するローカル回転で適用する")]
     public bool AddOrRemove;
     private ModeSelector mode;
+
+    // 起動時のローカル回転（関節角0のときの姿勢）
+    private Quaternion swingInitialLocalRotation = Quaternion.identity;
+    private Quaternion vesselInitialLocalRotation = Quaternion.identity;
 
     // Start is called before the first frame update
     void Start()
@@ -48,6 +53,9 @@ public class DumpVesselSubscriber : MonoBehaviour
         }
         ros.Subscribe<JointStateMsg>(SubscriberTopicName, ExecuteVesselControl);
         mode = FindObjectOfType<ModeSelector>();
+
+        if (SwingObject != null) swingInitialLocalRotation = SwingObject.transform.localRotation;
+        if (VesselObject != null) vesselInitialLocalRotation = VesselObject.transform.localRotation;
     }
 
     // Update is called once per frame
@@ -60,34 +68,35 @@ public class DumpVesselSubscriber : MonoBehaviour
     {
         if (JointChengeSw && (mode.WhichMode == ModeSelector.ModeOption.PlayMode || mode.WhichMode == ModeSelector.ModeOption.PreviewAndPlay) && msg.position.Length > 1)
         {
-            Quaternion RootTransform = RootObject.transform.rotation;
-            if (SwingDirection == SwingPN.Negative){SwingInverter = -1;}
-            else {SwingInverter = 1;}
+            SwingInverter = (SwingDirection == SwingPN.Negative) ? -1 : 1;
+            VesselInverter = (VesselDirection == VesselPN.Negative) ? -1 : 1;
 
-            if (VesselDirection == VesselPN.Negative){VesselInverter = -1;}
-            else{VesselInverter = 1;}
+            // 車体（ルート）の姿勢には依存させず、親リンクに対するローカル回転として関節角を適用する。
+            // 旧実装は ワールド回転 = Root * Euler(Root.x, swing, Root.z) としていたため、
+            // 地形に沿って傾いた際にピッチ/ロールが二重にかかり、AddOrRemove=false では
+            // 車体のヨーが逆向きに掛かって、swing=0 でも y 軸まわりに回って見えていた。
             if (JointSelection == JointOption.SwingAndVessel)
             {
-                AngleOfSwing = (float)(msg.position[SwingNumber] * 180 / 3.14) * SwingInverter;
-                AngleOfVessel = -(float)(msg.position[VesselNumber] * 180 / 3.14) * VesselInverter;
+                AngleOfSwing = (float)msg.position[SwingNumber] * Mathf.Rad2Deg * SwingInverter;
+                AngleOfVessel = -(float)msg.position[VesselNumber] * Mathf.Rad2Deg * VesselInverter;
 
-                // Debug.Log("Dump Target Position:" + AngleOfVessel);
-                if (AddOrRemove == true)
+                Quaternion swingRot = Quaternion.Euler(0f, AngleOfSwing, 0f);
+                SwingObject.transform.localRotation = swingInitialLocalRotation * swingRot;
+
+                if (VesselObject.transform.IsChildOf(SwingObject.transform))
                 {
-                    SwingObject.transform.rotation =  RootTransform * Quaternion.Euler(transform.rotation.eulerAngles.x, AngleOfSwing, transform.rotation.eulerAngles.z);
-                    VesselObject.transform.rotation = RootTransform * Quaternion.Euler(AngleOfVessel, AngleOfSwing, transform.rotation.eulerAngles.z);
+                    // vessel が swing の子なら、swing の回転は親から継承される
+                    VesselObject.transform.localRotation = vesselInitialLocalRotation * Quaternion.Euler(AngleOfVessel, 0f, 0f);
                 }
-                else if (AddOrRemove == false)
+                else
                 {
-                  //  Quaternion delta = Quaternion.Inverse(rotationA) * rotationB;
-                    SwingObject.transform.rotation =  Quaternion.Inverse(RootTransform) * Quaternion.Euler(transform.rotation.eulerAngles.x, AngleOfSwing, transform.rotation.eulerAngles.z);
-                    VesselObject.transform.rotation = Quaternion.Inverse(RootTransform) * Quaternion.Euler(AngleOfVessel, AngleOfSwing, transform.rotation.eulerAngles.z);
+                    VesselObject.transform.localRotation = vesselInitialLocalRotation * swingRot * Quaternion.Euler(AngleOfVessel, 0f, 0f);
                 }
             }
-            else if(JointSelection == JointOption.VesselOnly)
+            else if (JointSelection == JointOption.VesselOnly)
             {
-                AngleOfVessel = -(float)(msg.position[VesselNumber] * 180 / 3.14) * VesselInverter;
-                VesselObject.transform.rotation = RootTransform * Quaternion.Euler(AngleOfVessel, AngleOfSwing, transform.rotation.eulerAngles.z);
+                AngleOfVessel = -(float)msg.position[VesselNumber] * Mathf.Rad2Deg * VesselInverter;
+                VesselObject.transform.localRotation = vesselInitialLocalRotation * Quaternion.Euler(AngleOfVessel, 0f, 0f);
             }
             
         }

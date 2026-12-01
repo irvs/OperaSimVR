@@ -19,11 +19,31 @@ public class PreviewForCruise : MonoBehaviour
     public float TangentLookDistance = 1.0f;
     [Tooltip("回転の追従速度 (0で即時)")]
     public float RotationSmoothing = 8f;
+    [Tooltip("この速度 (m/s) 未満では停止中とみなし、向きを更新しない")]
+    public float RotationHoldSpeed = 0.2f;
+    [Tooltip("回転の最大角速度 (deg/s)。0以下で無制限")]
+    public float MaxRotationSpeedDeg = 30f;
+    [Tooltip("目標の向きとの差がこの角度 (deg) 未満なら回転しない")]
+    public float RotationDeadbandDeg = 3f;
+    [Tooltip("停止中は実機の車体の向き（ヨー角）に追従する。その場旋回を反映するため")]
+    public bool FollowMachineHeadingWhenStopped = true;
     public List<(DateTime time, Vector3 position)> PlanPositon;///for evaluate///
 
     [Header("関節設定")]
     [Tooltip("DumpVesselSubscriber の AngleOfSwing / AngleOfVessel をプレビューモデルに反映する")]
     public bool CopyJointFromMachine = true;
+
+    [Header("後退走行の判定")]
+    [Tooltip("実機が車体の後ろ向きに走っているときは、プレビューも経路接線の逆を向ける")]
+    public bool FollowMachineTravelDirection = true;
+    [Tooltip("この速度 (m/s) 以下では前進/後退の判定を更新しない")]
+    public float DirectionDetectMinSpeed = 0.2f;
+    [Tooltip("前進/後退の判定が切り替わるまでに、同じ判定が続く必要がある時間 (s)")]
+    public float ReverseSwitchHoldTime = 1.0f;
+    [Tooltip("移動方向と車体前方向のなす角の cos がこの値を超えたときだけ判定する（横滑り・ノイズ対策）")]
+    [Range(0f, 1f)] public float DirectionDotThreshold = 0.5f;
+    [Tooltip("現在、実機が車体の後ろ向きに走っていると判定されているか")]
+    public bool IsReversing;
 
     // ---------------------------
     // 内部オブジェクト
@@ -41,6 +61,10 @@ public class PreviewForCruise : MonoBehaviour
     // 関節反映用 (実機の角度取得元 / プレビュー側の関節)
     DumpVesselSubscriber MachineVessel;
     Transform previewSwing, previewVessel;
+    Quaternion previewSwingInitialLocal = Quaternion.identity;
+    Quaternion previewVesselInitialLocal = Quaternion.identity;
+    float reverseCandidateTime = 0f;
+    bool rotationInitialized = false;
 
     // ---------------------------
     // 過去位置記録用
@@ -75,6 +99,8 @@ public class PreviewForCruise : MonoBehaviour
                 previewSwing = FindChildRecursive(transform, MachineVessel.SwingObject.name);
             if (MachineVessel.VesselObject != null)
                 previewVessel = FindChildRecursive(transform, MachineVessel.VesselObject.name);
+            if (previewSwing != null) previewSwingInitialLocal = previewSwing.localRotation;
+            if (previewVessel != null) previewVesselInitialLocal = previewVessel.localRotation;
         }
     }
 
@@ -87,30 +113,26 @@ public class PreviewForCruise : MonoBehaviour
 
         float swing = MachineVessel.AngleOfSwing;
         float vesselAngle = MachineVessel.AngleOfVessel;
-        Quaternion root = transform.rotation;
-        Vector3 rootEuler = root.eulerAngles;
+        Quaternion vesselRot = Quaternion.Euler(vesselAngle, 0f, 0f);
 
+        // DumpVesselSubscriber と同じく、親リンクに対するローカル回転で適用する
         if (MachineVessel.JointSelection == DumpVesselSubscriber.JointOption.SwingAndVessel)
         {
-            if (MachineVessel.AddOrRemove)
+            Quaternion swingRot = Quaternion.Euler(0f, swing, 0f);
+            if (previewSwing != null)
+                previewSwing.localRotation = previewSwingInitialLocal * swingRot;
+            if (previewVessel != null)
             {
-                if (previewSwing != null)
-                    previewSwing.rotation = root * Quaternion.Euler(rootEuler.x, swing, rootEuler.z);
-                if (previewVessel != null)
-                    previewVessel.rotation = root * Quaternion.Euler(vesselAngle, swing, rootEuler.z);
-            }
-            else
-            {
-                if (previewSwing != null)
-                    previewSwing.rotation = Quaternion.Inverse(root) * Quaternion.Euler(rootEuler.x, swing, rootEuler.z);
-                if (previewVessel != null)
-                    previewVessel.rotation = Quaternion.Inverse(root) * Quaternion.Euler(vesselAngle, swing, rootEuler.z);
+                bool vesselUnderSwing = previewSwing != null && previewVessel.IsChildOf(previewSwing);
+                previewVessel.localRotation = vesselUnderSwing
+                    ? previewVesselInitialLocal * vesselRot
+                    : previewVesselInitialLocal * swingRot * vesselRot;
             }
         }
         else if (MachineVessel.JointSelection == DumpVesselSubscriber.JointOption.VesselOnly)
         {
             if (previewVessel != null)
-                previewVessel.rotation = root * Quaternion.Euler(vesselAngle, swing, rootEuler.z);
+                previewVessel.localRotation = previewVesselInitialLocal * vesselRot;
         }
     }
 
@@ -147,6 +169,7 @@ public class PreviewForCruise : MonoBehaviour
         // ---------------------------
         float speed = CalcSmoothedSpeed();
         float predictedDistance = speed * PredictTime;
+        if (FollowMachineTravelDirection) UpdateReversing(speed);
 
         // ---------------------------
         // 経路上で現在位置に最も近い点を探す
@@ -182,14 +205,50 @@ public class PreviewForCruise : MonoBehaviour
         // 経路の接線方向を向くように回転
         // ---------------------------
         Vector3 tangent = GetPathTangent(previewIndex, PathSub.PathPoints);
-        if (tangent.sqrMagnitude > 1e-6f)
+        // 走行中   : 経路の接線方向を向く
+        // 停止中   : 経路の接線は waypoint 付近で不安定なので使わず、
+        //            実機の車体ヨー角に追従する（その場旋回もこれで反映される）
+        bool moving = speed >= RotationHoldSpeed;
+        bool hasTarget = false;
+        Quaternion targetRot = targetObject.transform.rotation;
+
+        if (moving || !rotationInitialized)
         {
-            Quaternion targetRot = Quaternion.LookRotation(tangent, Vector3.up)
-                                 * Quaternion.Euler(0f, RotationOffsetY, 0f);
-            targetObject.transform.rotation = (RotationSmoothing > 0f)
-                ? Quaternion.Slerp(targetObject.transform.rotation, targetRot,
-                                   1f - Mathf.Exp(-RotationSmoothing * Time.deltaTime))
-                : targetRot;
+            if (tangent.sqrMagnitude > 1e-6f)
+            {
+                // 実機が車体後ろ向きに走っている（例: 上部を180°旋回させて走行）場合は、
+                // 車体（下部）を経路の逆向きに向ける。上部は CopyJoints で swing 角が掛かる。
+                if (FollowMachineTravelDirection && IsReversing) tangent = -tangent;
+                targetRot = Quaternion.LookRotation(tangent, Vector3.up)
+                          * Quaternion.Euler(0f, RotationOffsetY, 0f);
+                hasTarget = true;
+            }
+        }
+        else if (FollowMachineHeadingWhenStopped && TryGetMachineYaw(out Quaternion machineYaw))
+        {
+            targetRot = machineYaw;
+            hasTarget = true;
+        }
+
+        if (hasTarget)
+        {
+            Quaternion current = targetObject.transform.rotation;
+            if (!rotationInitialized)
+            {
+                targetObject.transform.rotation = targetRot;
+                rotationInitialized = true;
+            }
+            else if (Quaternion.Angle(current, targetRot) >= RotationDeadbandDeg)
+            {
+                Quaternion next = (RotationSmoothing > 0f)
+                    ? Quaternion.Slerp(current, targetRot,
+                                       1f - Mathf.Exp(-RotationSmoothing * Time.deltaTime))
+                    : targetRot;
+                // 角速度の上限をかける
+                if (MaxRotationSpeedDeg > 0f)
+                    next = Quaternion.RotateTowards(current, next, MaxRotationSpeedDeg * Time.deltaTime);
+                targetObject.transform.rotation = next;
+            }
         }
 
         // ---------------------------
@@ -225,6 +284,70 @@ public class PreviewForCruise : MonoBehaviour
 
         float dist = Vector3.Distance(newest, oldest);
         return dist / dt; // m/s
+    }
+
+    // ---------------------------
+    // 実機の車体のヨー角だけを取り出す（傾きは無視）
+    // ---------------------------
+    bool TryGetMachineYaw(out Quaternion yaw)
+    {
+        yaw = Quaternion.identity;
+        Quaternion q = MachinePoseSubscriber.MapMachineRotation;
+        // まだ姿勢を受信していない (0,0,0,0) 場合は使わない
+        if (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w < 1e-6f) return false;
+
+        Vector3 fwd = q * Vector3.forward;
+        fwd.y = 0f;
+        if (fwd.sqrMagnitude < 1e-6f) return false;
+        yaw = Quaternion.LookRotation(fwd.normalized, Vector3.up);
+        return true;
+    }
+
+    // ---------------------------
+    // 実機の移動方向と車体の前方向を比べ、後ろ向きに走っているかを判定
+    // （低速時は判定を更新せず前回値を保持）
+    // ---------------------------
+    void UpdateReversing(float speed)
+    {
+        if (history.Count < 2 || speed < DirectionDetectMinSpeed)
+        {
+            reverseCandidateTime = 0f;
+            return;
+        }
+
+        Vector3 move = history[history.Count - 1].pos - history[0].pos;
+        move.y = 0f;
+
+        // プレビューの向きの決め方 (LookRotation(t) * Euler(0, RotationOffsetY, 0)) と整合する
+        // モデルの「前」を、実機の姿勢から求める
+        Vector3 machineFront = MachinePoseSubscriber.MapMachineRotation
+                             * Quaternion.Euler(0f, -RotationOffsetY, 0f) * Vector3.forward;
+        machineFront.y = 0f;
+
+        if (move.sqrMagnitude < 1e-6f || machineFront.sqrMagnitude < 1e-6f) return;
+
+        float dot = Vector3.Dot(move.normalized, machineFront.normalized);
+        // 横向きに近い（|cos| が小さい）ときは判定しない
+        if (Mathf.Abs(dot) < DirectionDotThreshold)
+        {
+            reverseCandidateTime = 0f;
+            return;
+        }
+
+        bool candidate = dot < 0f;
+        if (candidate == IsReversing)
+        {
+            reverseCandidateTime = 0f;
+            return;
+        }
+
+        // 逆の判定が一定時間続いたときだけ切り替える
+        reverseCandidateTime += Time.deltaTime;
+        if (reverseCandidateTime >= ReverseSwitchHoldTime)
+        {
+            IsReversing = candidate;
+            reverseCandidateTime = 0f;
+        }
     }
 
     // ---------------------------

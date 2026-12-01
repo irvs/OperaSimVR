@@ -23318,6 +23318,7 @@ MonoBehaviour:
   showMachineryConnections: 1
   machineryConnectionColor: {r: 1, g: 0.25, b: 0, a: 1}
   machineryConnectionWidth: 0.15
+  machineryConnectionSampleInterval: 0.5
 --- !u!43 &1767056671
 Mesh:
   m_ObjectHideFlags: 0
@@ -24161,7 +24162,7 @@ MonoBehaviour:
   Coordinate: 1
   WorldToMap: 0
   UseHeightFromTopic: 0
-  DumpUpperCorrection: 1
+  DumpUpperCorrection: 0
   DumpUpperDiff: 0
   MapMachinePosition: {x: 0, y: 0, z: 0}
   MapMachineRotation: {x: 0, y: 0, z: 0, w: 0}
@@ -24219,7 +24220,7 @@ MonoBehaviour:
   FollowTerrain: 1
   HeightAboveTerrain: 0.2
   LineWidth: 0.2
-  StartColor: {r: 1, g: 0, b: 0, a: 1}
+  StartColor: {r: 0, g: 1, b: 0, a: 1}
   EndColor: {r: 0, g: 1, b: 0, a: 1}
   offset_x: 0
   offset_y: 0
@@ -30836,7 +30837,7 @@ MonoBehaviour:
   FollowTerrain: 1
   HeightAboveTerrain: 0.2
   LineWidth: 0.2
-  StartColor: {r: 1, g: 0, b: 0, a: 1}
+  StartColor: {r: 0, g: 1, b: 0, a: 1}
   EndColor: {r: 0, g: 1, b: 0, a: 1}
   offset_x: 0
   offset_y: 0
