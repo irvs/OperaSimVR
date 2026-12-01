@@ -24137,7 +24137,7 @@ MonoBehaviour:
   AngleOfVessel: 0
   SwingNumber: 0
   VesselNumber: 1
-  SwingDirection: 0
+  SwingDirection: 1
   VesselDirection: 0
   SwingObject: {fileID: 1816949937}
   VesselObject: {fileID: 1816949936}
@@ -24465,7 +24465,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!114 &1842354359
 MonoBehaviour:
   m_ObjectHideFlags: 0
