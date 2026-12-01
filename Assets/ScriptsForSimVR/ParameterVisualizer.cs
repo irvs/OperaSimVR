@@ -94,6 +94,9 @@ public class TmsParameterJsonVisualizer : MonoBehaviour
 
     [SerializeField] private float machineryConnectionWidth = 0.15f;
 
+    // 経路線をTerrainに沿わせるためのサンプリング間隔 [m]
+    [SerializeField] private float machineryConnectionSampleInterval = 0.5f;
+
     private readonly List<GameObject> machineryConnectionObjects =
         new List<GameObject>();
 
@@ -104,6 +107,18 @@ public class TmsParameterJsonVisualizer : MonoBehaviour
 
     private float GetTerrainHeight(float worldX, float worldZ, float fallbackY)
     {
+        // Inspector未設定の場合は WaypointVisualizer と同じく FieldManager のTerrainを使う
+        if (targetTerrain == null)
+        {
+            GameObject fieldManagerObject = GameObject.Find("FieldManager");
+            FieldMainManager fieldManager = fieldManagerObject != null
+                ? fieldManagerObject.GetComponent<FieldMainManager>()
+                : null;
+
+            if (fieldManager != null)
+                targetTerrain = fieldManager.terrain;
+        }
+
         if (targetTerrain == null || targetTerrain.terrainData == null)
             return fallbackY;
 
@@ -125,6 +140,31 @@ public class TmsParameterJsonVisualizer : MonoBehaviour
         );
 
         return height + terrainPos.y + terrainHeightOffset;
+    }
+
+    /// <summary>
+    /// 2点間を一定間隔で分割し、各点のY座標をTerrain表面の高さに合わせる。
+    /// </summary>
+    private Vector3[] BuildTerrainFollowingSegment(Vector3 start, Vector3 end)
+    {
+        float horizontalDistance = Vector2.Distance(
+            new Vector2(start.x, start.z),
+            new Vector2(end.x, end.z)
+        );
+
+        float interval = Mathf.Max(0.05f, machineryConnectionSampleInterval);
+        int segments = Mathf.Max(1, Mathf.CeilToInt(horizontalDistance / interval));
+
+        Vector3[] points = new Vector3[segments + 1];
+
+        for (int i = 0; i <= segments; i++)
+        {
+            Vector3 p = Vector3.Lerp(start, end, (float)i / segments);
+            p.y = GetTerrainHeight(p.x, p.z, p.y);
+            points[i] = p;
+        }
+
+        return points;
     }
 
     private Vector3 RosPositionToTerrain(Vector3 rosPosition)
@@ -919,11 +959,15 @@ public class TmsParameterJsonVisualizer : MonoBehaviour
                     LineRenderer line =
                         routeObject.AddComponent<LineRenderer>();
 
-                    line.useWorldSpace = true;
-                    line.positionCount = 2;
+                    // ノード間を分割し、各点をTerrain表面の高さに合わせる
+                    Vector3[] routePoints = BuildTerrainFollowingSegment(
+                        nodePositions[sourceId],
+                        nodePositions[targetId]
+                    );
 
-                    line.SetPosition(0, nodePositions[sourceId]);
-                    line.SetPosition(1, nodePositions[targetId]);
+                    line.useWorldSpace = true;
+                    line.positionCount = routePoints.Length;
+                    line.SetPositions(routePoints);
 
                     line.startWidth = machineryConnectionWidth;
                     line.endWidth = machineryConnectionWidth;
@@ -936,6 +980,7 @@ public class TmsParameterJsonVisualizer : MonoBehaviour
                     );
 
                     line.numCapVertices = 2;
+                    line.numCornerVertices = 2;
 
                     machineryConnectionObjects.Add(routeObject);
                     created++;
