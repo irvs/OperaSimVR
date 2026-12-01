@@ -612,8 +612,8 @@ public class TmsParameterJsonVisualizer : MonoBehaviour
                             continue;
                         }
 
-                        // ROS座標からUnity座標へ変換
-                        positions.Add(RosPositionToUnity(x, y, z));
+                        // ROS座標からUnity座標へ変換し、Terrain表面の高さに合わせる
+                        positions.Add(RosPositionToTerrain(new Vector3(x, y, z)));
                     }
 
                     if (positions.Count < 2)
@@ -641,9 +641,26 @@ public class TmsParameterJsonVisualizer : MonoBehaviour
                     LineRenderer line =
                         lineObject.AddComponent<LineRenderer>();
 
+                    // 頂点間を分割し、境界線をTerrainの起伏に沿わせる
+                    // （loop=true なので各区間の終点は次区間の始点として扱う）
+                    List<Vector3> linePoints = new List<Vector3>();
+
+                    for (int i = 0; i < positions.Count; i++)
+                    {
+                        Vector3[] segment = BuildTerrainFollowingSegment(
+                            positions[i],
+                            positions[(i + 1) % positions.Count]
+                        );
+
+                        for (int j = 0; j < segment.Length - 1; j++)
+                        {
+                            linePoints.Add(segment[j]);
+                        }
+                    }
+
                     line.useWorldSpace = true;
-                    line.positionCount = positions.Count;
-                    line.SetPositions(positions.ToArray());
+                    line.positionCount = linePoints.Count;
+                    line.SetPositions(linePoints.ToArray());
 
                     line.startWidth = geoFenceLineWidth;
                     line.endWidth = geoFenceLineWidth;
