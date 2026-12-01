@@ -226,5 +226,13 @@ public class ModeChangerForZX200 : MonoBehaviour
         PrevForBackhoe = PrevObject.GetComponent<PrevForBackhoe>();
         PrevForBackhoe.SubscriberObject = this.gameObject;
         PrevForBackhoe.enabled = true;
+
+        // 走行のプレビュー（経路に沿った位置・向き）。プレビュー用プレハブに付いていれば有効化する
+        PreviewForCruise cruise = PrevObject.GetComponent<PreviewForCruise>();
+        if (cruise != null)
+        {
+            cruise.SubscriberObject = this.gameObject;
+            cruise.enabled = true;
+        }
     }
 }

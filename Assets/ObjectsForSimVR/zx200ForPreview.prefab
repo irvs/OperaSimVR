@@ -2317,6 +2317,7 @@ GameObject:
   - component: {fileID: 8786024472118186884}
   - component: {fileID: 2841958558944360367}
   - component: {fileID: 2017755982285076260}
+  - component: {fileID: 4610505350563114840}
   m_Layer: 0
   m_Name: zx200ForPreview
   m_TagString: robot
@@ -2458,6 +2459,36 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: eb4294fd8f3144344953a94d8da44bc3, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
+--- !u!114 &4610505350563114840
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3349462833093941787}
+  m_Enabled: 0
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 589e3ef8098377547ba1f885f25d22da, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  PredictTime: 2
+  historyDuration: 2
+  historyInterval: 0.5
+  Reset: 0
+  RotationOffsetY: 0
+  TangentLookDistance: 1
+  RotationSmoothing: 8
+  RotationHoldSpeed: 0.2
+  MaxRotationSpeedDeg: 30
+  RotationDeadbandDeg: 3
+  FollowMachineHeadingWhenStopped: 1
+  CopyJointFromMachine: 1
+  FollowMachineTravelDirection: 1
+  DirectionDetectMinSpeed: 0.2
+  ReverseSwitchHoldTime: 1
+  DirectionDotThreshold: 0.5
+  IsReversing: 0
+  SubscriberObject: {fileID: 0}
 --- !u!1 &3451333377117906999
 GameObject:
   m_ObjectHideFlags: 0

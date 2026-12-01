@@ -28608,6 +28608,9 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 330258041213618457, guid: 2dd7b6640a1df7f038639fda1ffd090a, type: 3}
       insertIndex: -1
       addedObject: {fileID: 3551451264562611661}
+    - targetCorrespondingSourceObject: {fileID: 330258041213618457, guid: 2dd7b6640a1df7f038639fda1ffd090a, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 3551451264562611674}
   m_SourcePrefab: {fileID: 100100000, guid: 2dd7b6640a1df7f038639fda1ffd090a, type: 3}
 --- !u!1 &3551451264562611626 stripped
 GameObject:
@@ -28760,6 +28763,23 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   ImageTopicName: /camera/image/compressed
   TargetFOV: 90
+--- !u!114 &3551451264562611674
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3551451264562611626}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 0e3c363d2fa913a41b2f79268e22b151, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  PathPoints: []
+  SubscribeTopicName: /zx200/plan
+  offset_x: 0
+  offset_y: 0
+  offset_z: 0
 --- !u!1001 &7980615343327131005
 PrefabInstance:
   m_ObjectHideFlags: 0
