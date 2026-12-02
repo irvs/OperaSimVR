@@ -28710,9 +28710,9 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   KindsOfHeavyMachinery: 0
-  Offset_x: -138648.38
+  Offset_x: -138648.4
   Offset_y: 0
-  Offset_z: -19317.145
+  Offset_z: -19317.14
   OffsetRotation_x: 0
   OffsetRotation_y: -90
   OffsetRotation_z: 0
