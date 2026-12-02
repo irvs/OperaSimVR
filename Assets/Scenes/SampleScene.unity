@@ -24222,6 +24222,10 @@ MonoBehaviour:
   LineWidth: 0.2
   StartColor: {r: 0, g: 1, b: 0, a: 1}
   EndColor: {r: 0, g: 1, b: 0, a: 1}
+  EraseTraveledPath: 1
+  EraseMaxDistance: 3
+  SearchAheadDistance: 10
+  ProgressIndex: 0
   offset_x: 0
   offset_y: 0
   offset_z: 0
@@ -24459,13 +24463,14 @@ GameObject:
   - component: {fileID: 1842354365}
   - component: {fileID: 1842354364}
   - component: {fileID: 1842354366}
+  - component: {fileID: 1842354367}
   m_Layer: 0
   m_Name: d37pxi24
   m_TagString: robot
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!114 &1842354359
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -24615,6 +24620,35 @@ MonoBehaviour:
   offset_x: 0
   offset_y: 0
   offset_z: 0
+--- !u!114 &1842354367
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1842354358}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 4270dfaa6ba27d144916c43fc2b69e4b, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  ShowPath: 1
+  ShowInPlayMode: 1
+  ShowInPreviewAndPlay: 1
+  FollowTerrain: 1
+  HeightAboveTerrain: 0.2
+  LineWidth: 0.2
+  StartColor: {r: 0, g: 1, b: 0, a: 1}
+  EndColor: {r: 0, g: 1, b: 0, a: 1}
+  EraseTraveledPath: 1
+  EraseMaxDistance: 3
+  SearchAheadDistance: 10
+  ProgressIndex: 0
+  offset_x: 0
+  offset_y: 0
+  offset_z: 0
+  SubscriberObject: {fileID: 0}
+  path_list: []
 --- !u!43 &1842613556
 Mesh:
   m_ObjectHideFlags: 0
@@ -30859,6 +30893,10 @@ MonoBehaviour:
   LineWidth: 0.2
   StartColor: {r: 0, g: 1, b: 0, a: 1}
   EndColor: {r: 0, g: 1, b: 0, a: 1}
+  EraseTraveledPath: 1
+  EraseMaxDistance: 3
+  SearchAheadDistance: 10
+  ProgressIndex: 0
   offset_x: 0
   offset_y: 0
   offset_z: 0
