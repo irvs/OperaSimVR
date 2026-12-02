@@ -29,6 +29,18 @@ public class PreviewForCruise : MonoBehaviour
     public bool FollowMachineHeadingWhenStopped = true;
     public List<(DateTime time, Vector3 position)> PlanPositon;///for evaluate///
 
+    [Header("地形の傾斜に合わせる (roll / pitch)")]
+    [Tooltip("モデル周辺の terrain の傾斜に合わせて roll / pitch を付ける")]
+    public bool AlignToTerrain = true;
+    [Tooltip("前後方向のサンプル距離 (m)。車体長の半分程度")]
+    public float TerrainSampleHalfLength = 3.0f;
+    [Tooltip("左右方向のサンプル距離 (m)。車体幅の半分程度")]
+    public float TerrainSampleHalfWidth = 1.5f;
+    [Tooltip("傾きの最大角 (deg)。地形の段差などで極端に傾かないようにする")]
+    public float MaxTiltDeg = 30f;
+    [Tooltip("傾きの追従速度 (0で即時)")]
+    public float TiltSmoothing = 8f;
+
     [Header("関節設定")]
     [Tooltip("DumpVesselSubscriber の AngleOfSwing / AngleOfVessel をプレビューモデルに反映する")]
     public bool CopyJointFromMachine = true;
@@ -65,6 +77,9 @@ public class PreviewForCruise : MonoBehaviour
     Quaternion previewVesselInitialLocal = Quaternion.identity;
     float reverseCandidateTime = 0f;
     bool rotationInitialized = false;
+    // 傾きを含まない向き（ヨーのみ）と、地形による傾き。transform.rotation = currentTilt * currentYaw
+    Quaternion currentYaw = Quaternion.identity;
+    Quaternion currentTilt = Quaternion.identity;
 
     // ---------------------------
     // 過去位置記録用
@@ -90,6 +105,10 @@ public class PreviewForCruise : MonoBehaviour
 
         FieldManager = SelectorObject.GetComponent<FieldMainManager>();
         PlanPositon = new List<(DateTime, Vector3)>();///for evaluate///
+
+        // 生成時の向きからヨーだけを初期値にする
+        Vector3 f0 = transform.forward; f0.y = 0f;
+        if (f0.sqrMagnitude > 1e-6f) currentYaw = Quaternion.LookRotation(f0.normalized, Vector3.up);
 
         // 実機の DumpVesselSubscriber が動かしている関節と同名の関節をプレビュー側から探す
         MachineVessel = SubscriberObject.GetComponent<DumpVesselSubscriber>();
@@ -210,7 +229,7 @@ public class PreviewForCruise : MonoBehaviour
         //            実機の車体ヨー角に追従する（その場旋回もこれで反映される）
         bool moving = speed >= RotationHoldSpeed;
         bool hasTarget = false;
-        Quaternion targetRot = targetObject.transform.rotation;
+        Quaternion targetRot = currentYaw;
 
         if (moving || !rotationInitialized)
         {
@@ -232,10 +251,10 @@ public class PreviewForCruise : MonoBehaviour
 
         if (hasTarget)
         {
-            Quaternion current = targetObject.transform.rotation;
+            Quaternion current = currentYaw;
             if (!rotationInitialized)
             {
-                targetObject.transform.rotation = targetRot;
+                currentYaw = targetRot;
                 rotationInitialized = true;
             }
             else if (Quaternion.Angle(current, targetRot) >= RotationDeadbandDeg)
@@ -247,9 +266,18 @@ public class PreviewForCruise : MonoBehaviour
                 // 角速度の上限をかける
                 if (MaxRotationSpeedDeg > 0f)
                     next = Quaternion.RotateTowards(current, next, MaxRotationSpeedDeg * Time.deltaTime);
-                targetObject.transform.rotation = next;
+                currentYaw = next;
             }
         }
+
+        // ---------------------------
+        // 地形の傾斜に合わせて roll / pitch を付ける
+        // ---------------------------
+        Quaternion targetTilt = AlignToTerrain ? CalcTerrainTilt(previewPos, currentYaw) : Quaternion.identity;
+        currentTilt = (TiltSmoothing > 0f)
+            ? Quaternion.Slerp(currentTilt, targetTilt, 1f - Mathf.Exp(-TiltSmoothing * Time.deltaTime))
+            : targetTilt;
+        targetObject.transform.rotation = currentTilt * currentYaw;
 
         // ---------------------------
         // 関節角度を実機と同じにする
@@ -284,6 +312,41 @@ public class PreviewForCruise : MonoBehaviour
 
         float dist = Vector3.Distance(newest, oldest);
         return dist / dt; // m/s
+    }
+
+    // ---------------------------
+    // 車体の前後・左右の4点で terrain の高さを取り、その面に合わせる傾きを返す
+    // （1点の法線だと細かい凹凸に引っ張られるので、車体サイズで平均化する）
+    // ---------------------------
+    Quaternion CalcTerrainTilt(Vector3 center, Quaternion yaw)
+    {
+        Terrain terrain = FieldManager != null ? FieldManager.terrain : null;
+        if (terrain == null) return Quaternion.identity;
+
+        // モデルの前方向（RotationOffsetY を考慮）と右方向。水平面上
+        Vector3 fwd = yaw * Quaternion.Euler(0f, -RotationOffsetY, 0f) * Vector3.forward;
+        fwd.y = 0f;
+        if (fwd.sqrMagnitude < 1e-6f) return Quaternion.identity;
+        fwd.Normalize();
+        Vector3 right = Vector3.Cross(Vector3.up, fwd);
+
+        float L = Mathf.Max(0.1f, TerrainSampleHalfLength);
+        float W = Mathf.Max(0.1f, TerrainSampleHalfWidth);
+        float hF = terrain.SampleHeight(center + fwd * L);
+        float hB = terrain.SampleHeight(center - fwd * L);
+        float hR = terrain.SampleHeight(center + right * W);
+        float hL = terrain.SampleHeight(center - right * W);
+
+        Vector3 slopeFwd = fwd * (2f * L) + Vector3.up * (hF - hB);
+        Vector3 slopeRight = right * (2f * W) + Vector3.up * (hR - hL);
+        Vector3 normal = Vector3.Cross(slopeFwd, slopeRight).normalized; // Unity(左手系)では forward x right = up
+        if (normal.y <= 0f) return Quaternion.identity;
+
+        Quaternion tilt = Quaternion.FromToRotation(Vector3.up, normal);
+        float angle = Quaternion.Angle(Quaternion.identity, tilt);
+        if (MaxTiltDeg > 0f && angle > MaxTiltDeg)
+            tilt = Quaternion.Slerp(Quaternion.identity, tilt, MaxTiltDeg / angle);
+        return tilt;
     }
 
     // ---------------------------
