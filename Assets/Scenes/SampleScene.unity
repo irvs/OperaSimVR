@@ -23291,7 +23291,7 @@ MonoBehaviour:
   showMachineryPositions: 1
   logJointAngleRecords: 1
   clearAndRebuildOnMessage: 1
-  showBlockLabels: 1
+  showBlockLabels: 0
   showMachineryLabels: 1
   defaultBlockHeight: 0.1
   machineryMarkerDiameter: 0.8
