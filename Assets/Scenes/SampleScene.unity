@@ -24072,6 +24072,9 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 89247410082738793, guid: 4ac80a83c71b86d40a9e3d020e4aefb6, type: 3}
       insertIndex: -1
       addedObject: {fileID: 1816949962}
+    - targetCorrespondingSourceObject: {fileID: 89247410082738793, guid: 4ac80a83c71b86d40a9e3d020e4aefb6, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 1816949963}
   m_SourcePrefab: {fileID: 100100000, guid: 4ac80a83c71b86d40a9e3d020e4aefb6, type: 3}
 --- !u!1 &1816949935 stripped
 GameObject:
@@ -24231,6 +24234,27 @@ MonoBehaviour:
   offset_z: 0
   SubscriberObject: {fileID: 0}
   path_list: []
+--- !u!114 &1816949963
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1816949935}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ddc3ed75129104f4791758ecb705c5f7, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  Recording: 1
+  SampleInterval: 0
+  OutputDirectory: 
+  FilePrefix: preview_error
+  LastInstantErrorXZ: 0
+  LastPredictErrorXZ: 0
+  LastPredictErrorLongitudinal: 0
+  LastPredictErrorLateral: 0
+  CurrentFilePath: 
 --- !u!1 &1833986909
 GameObject:
   m_ObjectHideFlags: 0
@@ -24464,6 +24488,7 @@ GameObject:
   - component: {fileID: 1842354364}
   - component: {fileID: 1842354366}
   - component: {fileID: 1842354367}
+  - component: {fileID: 1842354368}
   m_Layer: 0
   m_Name: d37pxi24
   m_TagString: robot
@@ -24649,6 +24674,27 @@ MonoBehaviour:
   offset_z: 0
   SubscriberObject: {fileID: 0}
   path_list: []
+--- !u!114 &1842354368
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1842354358}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ddc3ed75129104f4791758ecb705c5f7, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  Recording: 1
+  SampleInterval: 0
+  OutputDirectory: 
+  FilePrefix: preview_error
+  LastInstantErrorXZ: 0
+  LastPredictErrorXZ: 0
+  LastPredictErrorLongitudinal: 0
+  LastPredictErrorLateral: 0
+  CurrentFilePath: 
 --- !u!43 &1842613556
 Mesh:
   m_ObjectHideFlags: 0
@@ -30757,6 +30803,9 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 89247410082738793, guid: 4ac80a83c71b86d40a9e3d020e4aefb6, type: 3}
       insertIndex: -1
       addedObject: {fileID: 8805772978195839618}
+    - targetCorrespondingSourceObject: {fileID: 89247410082738793, guid: 4ac80a83c71b86d40a9e3d020e4aefb6, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 8805772978195839619}
   m_SourcePrefab: {fileID: 100100000, guid: 4ac80a83c71b86d40a9e3d020e4aefb6, type: 3}
 --- !u!1 &8805772978195839601 stripped
 GameObject:
@@ -30902,6 +30951,27 @@ MonoBehaviour:
   offset_z: 0
   SubscriberObject: {fileID: 0}
   path_list: []
+--- !u!114 &8805772978195839619
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8805772978195839601}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ddc3ed75129104f4791758ecb705c5f7, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  Recording: 1
+  SampleInterval: 0
+  OutputDirectory: 
+  FilePrefix: preview_error
+  LastInstantErrorXZ: 0
+  LastPredictErrorXZ: 0
+  LastPredictErrorLongitudinal: 0
+  LastPredictErrorLateral: 0
+  CurrentFilePath: 
 --- !u!1001 &9193752695730317206
 PrefabInstance:
   m_ObjectHideFlags: 0
