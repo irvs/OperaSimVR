@@ -27,8 +27,12 @@ public class PreviewForCruise : MonoBehaviour
     [Header("発進予測 (経路受信 = 発進とみなす)")]
     [Tooltip("停止中に新しい経路を受信したら、実機が発進するとみなして予測する")]
     public bool PredictStartOnPathReceive = true;
-    [Tooltip("経路受信から実機が動き出すまでの遅れ (s)")]
-    public float StartDelay = 0.2f;
+    [Tooltip("経路受信から実機が動き出すまでの遅れ (s)。LearnStartDelay が true なら実測から更新される")]
+    public float StartDelay = 0.8f;
+    [Tooltip("経路受信から実機が動き出すまでの遅れを、毎回の発進から学習する")]
+    public bool LearnStartDelay = true;
+    [Tooltip("経路受信時の速度が CruiseSpeed のこの割合未満なら発進予測を始める（停止直前の減速中に受信した場合も含めるため）")]
+    [Range(0f, 1f)] public float StartTriggerSpeedRatio = 0.6f;
     [Tooltip("発進後の巡航速度 (m/s)。LearnCruiseSpeed が true なら走行中の速度から更新される")]
     public float CruiseSpeed = 0.8f;
     [Tooltip("走行中の速度から巡航速度を学習する")]
@@ -45,6 +49,12 @@ public class PreviewForCruise : MonoBehaviour
     public float StartCancelTime = 1.5f;
     [Tooltip("確認用: 発進予測中か")]
     public bool StartPredicting;
+
+    [Header("外れ値対策")]
+    [Tooltip("姿勢の1回の更新でこの速度 (m/s) を超える移動は位置の飛びとみなし、速度推定をリセットする")]
+    public float MaxPlausibleSpeed = 3.0f;
+    [Tooltip("経路を一度も受信していない間はプレビューを動かさない（シーンに保存された古い経路を使わない）")]
+    public bool RequirePathReceived = true;
 
     [Tooltip("確認用: 推定速度 (m/s)")]
     public float EstimatedSpeed;
@@ -141,6 +151,12 @@ public class PreviewForCruise : MonoBehaviour
     int lastPathReceiveCount = -1;
     float predictedStartTime;
 
+    // 発進遅れの学習用
+    bool delayLearning = false;   // 今回の受信について学習中か
+    bool stopSeen = false;        // 受信後に停止したか
+    float learnRxTime;
+    Vector3 stopPos;
+
     void Start()
     {
         SelectorObject = GameObject.Find("FieldManager");
@@ -151,6 +167,8 @@ public class PreviewForCruise : MonoBehaviour
         ModelIdentifier = SubscriberObject.GetComponent<ModelIdentifier>();
         MachinePoseSubscriber = SubscriberObject.GetComponent<PoseSubscriber>();
         PathSub = SubscriberObject.GetComponent<PathSubscriber>();
+        // プレビュー生成前に受信済みの経路は発進予測の対象にしない
+        lastPathReceiveCount = PathSub != null ? PathSub.ReceiveCount : 0;
 
         FieldManager = SelectorObject.GetComponent<FieldMainManager>();
         PlanPositon = new List<(DateTime, Vector3)>();///for evaluate///
@@ -218,6 +236,7 @@ public class PreviewForCruise : MonoBehaviour
     void Update()
     {
         if (PathSub == null || PathSub.PathPoints.Count < 2) return;
+        if (UseImprovedPrediction && RequirePathReceived && PathSub.ReceiveCount == 0) return;
 
         Vector3 currentPos = MachinePoseSubscriber.MapMachinePosition;
 
@@ -238,7 +257,7 @@ public class PreviewForCruise : MonoBehaviour
         float speed = UseImprovedPrediction ? CalcEventSpeed(currentPos) : CalcSmoothedSpeed();
         EstimatedSpeed = speed;
         float predictedDistance = speed * PredictTime;
-        if (UseImprovedPrediction) predictedDistance = ApplyStartPrediction(speed, predictedDistance);
+        if (UseImprovedPrediction) predictedDistance = ApplyStartPrediction(speed, predictedDistance, currentPos);
         if (FollowMachineTravelDirection) UpdateReversing(speed);
 
         int previewIndex;
@@ -401,7 +420,18 @@ public class PreviewForCruise : MonoBehaviour
         float now = Time.time;
         if (!hasLastPose || (currentPos - lastPose).sqrMagnitude > 1e-10f)
         {
-            if (hasLastPose) arcLength += HorizontalDistance(currentPos, lastPose);
+            if (hasLastPose && poseTrack.Count > 0)
+            {
+                float step = HorizontalDistance(currentPos, lastPose);
+                float stepDt = Mathf.Max(now - poseTrack[poseTrack.Count - 1].time, 0.02f);
+                if (step / stepDt > MaxPlausibleSpeed)
+                {
+                    // 位置の飛び（自己位置推定の外れ等）: 距離に加えず、速度推定をやり直す
+                    poseTrack.Clear();
+                    step = 0f;
+                }
+                arcLength += step;
+            }
             lastPose = currentPos;
             hasLastPose = true;
             poseTrack.Add((now, arcLength));
@@ -425,9 +455,10 @@ public class PreviewForCruise : MonoBehaviour
     // CruiseSpeed まで加速すると仮定して、PredictTime 秒間の走行距離を求める。
     // 実測速度から求めた距離の方が大きければそちらを使う。
     // ---------------------------
-    float ApplyStartPrediction(float speed, float measuredDistance)
+    float ApplyStartPrediction(float speed, float measuredDistance, Vector3 currentPos)
     {
         float now = Time.time;
+        if (LearnStartDelay) UpdateStartDelayLearning(speed, currentPos, now);
 
         // 走行中の速度から巡航速度を学習
         if (LearnCruiseSpeed && !StartPredicting && speed > 0.5f * CruiseSpeed)
@@ -442,15 +473,19 @@ public class PreviewForCruise : MonoBehaviour
             return measuredDistance;
         }
 
-        // 新しい経路を受信した瞬間に停止中なら、発進予測を開始
+        // 新しい経路を受信した瞬間に停止中（または停止直前の減速中）なら、発進予測を開始
         if (PathSub.ReceiveCount != lastPathReceiveCount)
         {
-            bool first = lastPathReceiveCount < 0;
             lastPathReceiveCount = PathSub.ReceiveCount;
-            if (!first && speed < StoppedSpeed)
+            if (speed < StartTriggerSpeedRatio * CruiseSpeed)
             {
                 StartPredicting = true;
                 predictedStartTime = PathSub.LastReceivedTime + StartDelay;
+
+                // 発進遅れの学習を開始
+                delayLearning = true;
+                stopSeen = false;
+                learnRxTime = PathSub.LastReceivedTime;
             }
         }
 
@@ -473,6 +508,54 @@ public class PreviewForCruise : MonoBehaviour
         float b = Mathf.Max(0f, now + PredictTime - predictedStartTime);
         float modelDistance = AccelDistance(b) - AccelDistance(a);
         return Mathf.Max(measuredDistance, modelDistance);
+    }
+
+    // ---------------------------
+    // 発進遅れの学習
+    // 経路受信後にいったん停止し、そこから StartDetectDistance 動いた時刻を測る。
+    // 加速モデルでその距離を進むのに要する時間を差し引いたものを、今回の発進遅れとする。
+    // ---------------------------
+    const float StartDetectDistance = 0.3f;
+    const float DelayLearnRate = 0.3f;
+    const float DelayLearnTimeout = 8f;
+
+    void UpdateStartDelayLearning(float speed, Vector3 currentPos, float now)
+    {
+        if (!delayLearning) return;
+        if (now - learnRxTime > DelayLearnTimeout) { delayLearning = false; return; }
+
+        if (!stopSeen)
+        {
+            if (speed < StoppedSpeed)
+            {
+                stopSeen = true;
+                stopPos = currentPos;
+            }
+            return;
+        }
+        // 停止中の位置の揺れで基準がずれないよう、まだ遅い間は停止位置を更新
+        if (speed < StoppedSpeed && HorizontalDistance(currentPos, stopPos) < 0.05f) stopPos = currentPos;
+
+        if (HorizontalDistance(currentPos, stopPos) >= StartDetectDistance)
+        {
+            float observed = (now - learnRxTime) - TimeToTravel(StartDetectDistance);
+            if (observed >= 0f && observed <= 5f)
+                StartDelay += DelayLearnRate * (observed - StartDelay);
+            delayLearning = false;
+        }
+    }
+
+    // 加速モデルで距離 dist を進むのにかかる時間 (二分法)
+    float TimeToTravel(float dist)
+    {
+        if (CruiseSpeed <= 1e-3f) return 0f;
+        float lo = 0f, hi = 20f;
+        for (int i = 0; i < 30; i++)
+        {
+            float mid = 0.5f * (lo + hi);
+            if (AccelDistance(mid) < dist) lo = mid; else hi = mid;
+        }
+        return 0.5f * (lo + hi);
     }
 
     // 発進から x 秒間の走行距離 (v(t) = Vc (1 - exp(-t/τ)) の積分)
