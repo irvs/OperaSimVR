@@ -11,6 +11,11 @@ public class PathSubscriber : MonoBehaviour
     public float offset_y = 0;
     public float offset_z = 0;
 
+    // Time.time when the last path was received (-1: not yet)
+    public float LastReceivedTime = -1f;
+    // number of paths received
+    public int ReceiveCount = 0;
+
     void Start()
     {
         ROSConnection.GetOrCreateInstance().Subscribe<PathMsg>(SubscribeTopicName, OnPathReceived);
@@ -30,5 +35,7 @@ public class PathSubscriber : MonoBehaviour
 
             PathPoints.Add(unityPos);
         }
+        LastReceivedTime = Time.time;
+        ReceiveCount++;
     }
 }

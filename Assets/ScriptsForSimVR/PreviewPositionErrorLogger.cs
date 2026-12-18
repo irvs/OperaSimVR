@@ -16,6 +16,9 @@ using UnityEngine;
 ///   *_3d       : 3次元距離 (m)
 ///   predict_err_lon / lat : 予測誤差を実機基準 (実機位置が原点、車体前方 +lon、右 +lat) に分解した成分 (m)
 ///   predict_err_lon_travel: lon を進行方向基準にしたもの (後退中は符号反転)。+ で予測が先行 (行き過ぎ)
+///   path_age              : 最後に経路を受信してからの経過時間 (s)。発進までの遅れの計測用
+///   start_predicting      : PreviewForCruise が発進予測中なら 1
+///   estimated_speed       : PreviewForCruise の推定速度 (m/s)
 /// </summary>
 public class PreviewPositionErrorLogger : MonoBehaviour
 {
@@ -143,7 +146,10 @@ public class PreviewPositionErrorLogger : MonoBehaviour
             predCols,
             F(preview.PredictTime),
             pathValid ? "1" : "0",
-            preview.IsReversing ? "1" : "0"));
+            preview.IsReversing ? "1" : "0",
+            PathAge(now),
+            preview.StartPredicting ? "1" : "0",
+            F(preview.EstimatedSpeed)));
 
         if (++linesSinceFlush >= 30)
         {
@@ -168,6 +174,14 @@ public class PreviewPositionErrorLogger : MonoBehaviour
             }
         }
         return false;
+    }
+
+    // 最後に経路を受信してからの経過時間 (s)。未受信なら空欄
+    string PathAge(float now)
+    {
+        var path = GetComponent<PathSubscriber>();
+        if (path == null || path.LastReceivedTime < 0f) return "";
+        return F(now - path.LastReceivedTime);
     }
 
     bool IsPathValid()
@@ -224,7 +238,8 @@ public class PreviewPositionErrorLogger : MonoBehaviour
                          "past_preview_x,past_preview_y,past_preview_z," +
                          "predict_err_xz,predict_err_3d," +
                          "predict_err_lon,predict_err_lat,predict_err_lon_travel," +
-                         "predict_time,path_valid,reversing");
+                         "predict_time,path_valid,reversing," +
+                         "path_age,start_predicting,estimated_speed");
         linesSinceFlush = 0;
         sampleTimer = 0f;
         Debug.Log("[PreviewPositionErrorLogger] 記録開始: " + CurrentFilePath);

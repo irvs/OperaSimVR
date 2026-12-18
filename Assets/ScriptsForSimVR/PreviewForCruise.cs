@@ -12,6 +12,45 @@ public class PreviewForCruise : MonoBehaviour
     public float historyInterval = 0.5f;  // 0.5秒ごとに位置を記録
     public bool Reset;
 
+    [Header("予測の改良 (false で従来方式)")]
+    [Tooltip("速度推定・経路上の補間・横ずれ補正を使う。false で従来の予測方式")]
+    public bool UseImprovedPrediction = true;
+    [Tooltip("速度推定の窓 (s)。実機姿勢の受信ごとに走行距離を積算し、この時間で割る")]
+    public float SpeedWindow = 1.0f;
+    [Tooltip("この時間 (s) 姿勢が更新されなければ停止とみなす")]
+    public float SpeedStaleTime = 0.6f;
+    [Tooltip("実機の経路からの横ずれを予測位置に引き継ぐ割合 (0 で補正なし)")]
+    [Range(0f, 1f)] public float LateralOffsetGain = 0.5f;
+    [Tooltip("横ずれ補正の最大量 (m)")]
+    public float MaxLateralOffset = 1.0f;
+
+    [Header("発進予測 (経路受信 = 発進とみなす)")]
+    [Tooltip("停止中に新しい経路を受信したら、実機が発進するとみなして予測する")]
+    public bool PredictStartOnPathReceive = true;
+    [Tooltip("経路受信から実機が動き出すまでの遅れ (s)")]
+    public float StartDelay = 0.2f;
+    [Tooltip("発進後の巡航速度 (m/s)。LearnCruiseSpeed が true なら走行中の速度から更新される")]
+    public float CruiseSpeed = 0.8f;
+    [Tooltip("走行中の速度から巡航速度を学習する")]
+    public bool LearnCruiseSpeed = true;
+    [Tooltip("巡航速度の学習の時定数 (s)")]
+    public float CruiseLearnTimeConstant = 10f;
+    [Tooltip("学習に使う速度の上限 (m/s)。姿勢の飛びによる外れ値対策")]
+    public float MaxCruiseSpeed = 2.0f;
+    [Tooltip("発進時の加速の時定数 (s)")]
+    public float AccelTimeConstant = 1.0f;
+    [Tooltip("この速度 (m/s) 未満なら停止中とみなす")]
+    public float StoppedSpeed = 0.1f;
+    [Tooltip("StartDelay からこの時間 (s) が過ぎても動かなければ、発進予測を取り消す")]
+    public float StartCancelTime = 1.5f;
+    [Tooltip("確認用: 発進予測中か")]
+    public bool StartPredicting;
+
+    [Tooltip("確認用: 推定速度 (m/s)")]
+    public float EstimatedSpeed;
+    [Tooltip("確認用: 実機の経路からの横ずれ (m, + が経路の右)")]
+    public float MachineCrossTrack;
+
     [Header("回転設定")]
     [Tooltip("モデルの前方向が+Zでない場合の補正角 (deg)")]
     public float RotationOffsetY = 0f;
@@ -91,6 +130,16 @@ public class PreviewForCruise : MonoBehaviour
     }
     List<TimedPos> history = new List<TimedPos>();
     private float timer = 0f;
+
+    // 改良版の速度推定用: 姿勢更新ごとの (時刻, 積算走行距離)
+    readonly List<(float time, float arc)> poseTrack = new List<(float, float)>();
+    Vector3 lastPose;
+    bool hasLastPose = false;
+    float arcLength = 0f;
+
+    // 発進予測用
+    int lastPathReceiveCount = -1;
+    float predictedStartTime;
 
     void Start()
     {
@@ -186,24 +235,52 @@ public class PreviewForCruise : MonoBehaviour
         // ---------------------------
         // 過去2秒間の平均速度を計算
         // ---------------------------
-        float speed = CalcSmoothedSpeed();
+        float speed = UseImprovedPrediction ? CalcEventSpeed(currentPos) : CalcSmoothedSpeed();
+        EstimatedSpeed = speed;
         float predictedDistance = speed * PredictTime;
+        if (UseImprovedPrediction) predictedDistance = ApplyStartPrediction(speed, predictedDistance);
         if (FollowMachineTravelDirection) UpdateReversing(speed);
 
-        // ---------------------------
-        // 経路上で現在位置に最も近い点を探す
-        // ---------------------------
-        int closestIndex = GetClosestPointIndex(currentPos - Reference.transform.position, PathSub.PathPoints);
+        int previewIndex;
+        Vector3 previewPos;
+        if (UseImprovedPrediction)
+        {
+            // ---------------------------
+            // 経路の線分に実機を射影し、そこから経路に沿って連続的に進めた点を予測位置にする
+            // （経路点への吸着による階段状の動きをなくす）
+            // ---------------------------
+            List<Vector3> path = PathSub.PathPoints;
+            Vector3 localPos = currentPos - Reference.transform.position;
+            ProjectOnPath(localPos, path, out int seg, out float segT, out Vector3 proj);
+            Vector3 local = AdvanceAlongPath(path, seg, segT, predictedDistance, out int previewSeg, out float previewT);
+            previewIndex = previewT < 0.5f ? previewSeg : previewSeg + 1;
 
-        // ---------------------------
-        // t秒後の未来位置（経路上）インデックスを計算
-        // ---------------------------
-        int previewIndex = GetPreviewIndex(closestIndex, PathSub.PathPoints, predictedDistance);
+            // 実機の経路からの横ずれを、予測位置にも一部引き継ぐ
+            Vector3 rightHere = SegmentRight(path, seg);
+            Vector3 d = localPos - proj; d.y = 0f;
+            MachineCrossTrack = Vector3.Dot(d, rightHere);
+            float lateral = Mathf.Clamp(LateralOffsetGain * MachineCrossTrack, -MaxLateralOffset, MaxLateralOffset);
+            local += SegmentRight(path, previewSeg) * lateral;
 
-        // ---------------------------
-        // Unity座標系に変換
-        // ---------------------------
-        Vector3 previewPos = PathSub.PathPoints[previewIndex] + Reference.transform.position;
+            previewPos = local + Reference.transform.position;
+        }
+        else
+        {
+            // ---------------------------
+            // 経路上で現在位置に最も近い点を探す
+            // ---------------------------
+            int closestIndex = GetClosestPointIndex(currentPos - Reference.transform.position, PathSub.PathPoints);
+
+            // ---------------------------
+            // t秒後の未来位置（経路上）インデックスを計算
+            // ---------------------------
+            previewIndex = GetPreviewIndex(closestIndex, PathSub.PathPoints, predictedDistance);
+
+            // ---------------------------
+            // Unity座標系に変換
+            // ---------------------------
+            previewPos = PathSub.PathPoints[previewIndex] + Reference.transform.position;
+        }
 
         // ---------------------------
         // Terrain 高さを反映
@@ -312,6 +389,155 @@ public class PreviewForCruise : MonoBehaviour
 
         float dist = Vector3.Distance(newest, oldest);
         return dist / dt; // m/s
+    }
+
+    // ---------------------------
+    // 改良版の速度推定
+    // 実機の姿勢が更新されたときだけ走行距離 (水平) を積算し、直近 SpeedWindow 秒の距離 / 時間 を速度とする。
+    // 固定間隔のサンプリングより発進・停止への追従が速く、受信周期とのずれによる揺れも小さい
+    // ---------------------------
+    float CalcEventSpeed(Vector3 currentPos)
+    {
+        float now = Time.time;
+        if (!hasLastPose || (currentPos - lastPose).sqrMagnitude > 1e-10f)
+        {
+            if (hasLastPose) arcLength += HorizontalDistance(currentPos, lastPose);
+            lastPose = currentPos;
+            hasLastPose = true;
+            poseTrack.Add((now, arcLength));
+        }
+
+        var latest = poseTrack[poseTrack.Count - 1];
+        while (poseTrack.Count > 2 && poseTrack[1].time <= latest.time - SpeedWindow) poseTrack.RemoveAt(0);
+
+        // しばらく姿勢が更新されていなければ停止
+        if (now - latest.time > SpeedStaleTime) return 0f;
+
+        var first = poseTrack[0];
+        float dt = latest.time - first.time;
+        if (dt < 0.05f) return 0f;
+        return (latest.arc - first.arc) / dt;
+    }
+
+    // ---------------------------
+    // 発進予測
+    // 停止中に新しい経路を受信したら、StartDelay 後に実機が発進し、時定数 AccelTimeConstant で
+    // CruiseSpeed まで加速すると仮定して、PredictTime 秒間の走行距離を求める。
+    // 実測速度から求めた距離の方が大きければそちらを使う。
+    // ---------------------------
+    float ApplyStartPrediction(float speed, float measuredDistance)
+    {
+        float now = Time.time;
+
+        // 走行中の速度から巡航速度を学習
+        if (LearnCruiseSpeed && !StartPredicting && speed > 0.5f * CruiseSpeed)
+        {
+            float k = 1f - Mathf.Exp(-Time.deltaTime / Mathf.Max(0.01f, CruiseLearnTimeConstant));
+            CruiseSpeed += k * (Mathf.Min(speed, MaxCruiseSpeed) - CruiseSpeed);
+        }
+
+        if (!PredictStartOnPathReceive)
+        {
+            StartPredicting = false;
+            return measuredDistance;
+        }
+
+        // 新しい経路を受信した瞬間に停止中なら、発進予測を開始
+        if (PathSub.ReceiveCount != lastPathReceiveCount)
+        {
+            bool first = lastPathReceiveCount < 0;
+            lastPathReceiveCount = PathSub.ReceiveCount;
+            if (!first && speed < StoppedSpeed)
+            {
+                StartPredicting = true;
+                predictedStartTime = PathSub.LastReceivedTime + StartDelay;
+            }
+        }
+
+        if (!StartPredicting) return measuredDistance;
+
+        // 巡航速度近くまで加速したら、実測速度による予測に戻す
+        if (speed >= 0.8f * CruiseSpeed)
+        {
+            StartPredicting = false;
+            return measuredDistance;
+        }
+        // 予定時刻を過ぎても動き出さなければ取り消す
+        if (now > predictedStartTime + StartCancelTime && speed < StoppedSpeed)
+        {
+            StartPredicting = false;
+            return measuredDistance;
+        }
+
+        float a = Mathf.Max(0f, now - predictedStartTime);
+        float b = Mathf.Max(0f, now + PredictTime - predictedStartTime);
+        float modelDistance = AccelDistance(b) - AccelDistance(a);
+        return Mathf.Max(measuredDistance, modelDistance);
+    }
+
+    // 発進から x 秒間の走行距離 (v(t) = Vc (1 - exp(-t/τ)) の積分)
+    float AccelDistance(float x)
+    {
+        float tau = Mathf.Max(0.01f, AccelTimeConstant);
+        return CruiseSpeed * (x - tau * (1f - Mathf.Exp(-x / tau)));
+    }
+
+    // ---------------------------
+    // 点 p を経路の線分に (水平面で) 射影し、最も近い線分番号・線分内の位置 (0〜1)・射影点を返す
+    // ---------------------------
+    static void ProjectOnPath(Vector3 p, List<Vector3> path, out int seg, out float segT, out Vector3 proj)
+    {
+        seg = 0; segT = 0f; proj = path[0];
+        float best = float.MaxValue;
+        for (int i = 0; i < path.Count - 1; i++)
+        {
+            Vector3 a = path[i], b = path[i + 1];
+            float abx = b.x - a.x, abz = b.z - a.z;
+            float len2 = abx * abx + abz * abz;
+            float t = len2 > 1e-8f ? Mathf.Clamp01(((p.x - a.x) * abx + (p.z - a.z) * abz) / len2) : 0f;
+            Vector3 q = Vector3.Lerp(a, b, t);
+            float dx = p.x - q.x, dz = p.z - q.z;
+            float d2 = dx * dx + dz * dz;
+            if (d2 < best)
+            {
+                best = d2; seg = i; segT = t; proj = q;
+            }
+        }
+    }
+
+    // ---------------------------
+    // 線分 seg の位置 segT から、経路に沿って distance (水平距離) だけ進んだ点を返す。経路の終点で止まる
+    // ---------------------------
+    static Vector3 AdvanceAlongPath(List<Vector3> path, int seg, float segT, float distance, out int outSeg, out float outT)
+    {
+        outSeg = seg; outT = segT;
+        float remaining = Mathf.Max(0f, distance);
+        for (int i = seg; i < path.Count - 1; i++)
+        {
+            float len = HorizontalDistance(path[i], path[i + 1]);
+            float startT = (i == seg) ? segT : 0f;
+            float left = len * (1f - startT);
+            if (remaining <= left && len > 1e-6f)
+            {
+                outSeg = i;
+                outT = startT + remaining / len;
+                return Vector3.Lerp(path[i], path[i + 1], outT);
+            }
+            remaining -= left;
+        }
+        outSeg = Mathf.Max(0, path.Count - 2);
+        outT = 1f;
+        return path[path.Count - 1];
+    }
+
+    // 線分 seg の右方向 (水平面, 単位ベクトル)
+    static Vector3 SegmentRight(List<Vector3> path, int seg)
+    {
+        seg = Mathf.Clamp(seg, 0, path.Count - 2);
+        Vector3 dir = path[seg + 1] - path[seg];
+        dir.y = 0f;
+        if (dir.sqrMagnitude < 1e-8f) return Vector3.zero;
+        return Vector3.Cross(Vector3.up, dir.normalized);
     }
 
     // ---------------------------
