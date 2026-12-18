@@ -19,7 +19,8 @@ using UnityEngine;
 ///   path_age              : 最後に経路を受信してからの経過時間 (s)。発進までの遅れの計測用
 ///   start_predicting      : PreviewForCruise が発進予測中なら 1
 ///   estimated_speed       : PreviewForCruise の推定速度 (m/s)
-///   start_delay / cruise_speed : PreviewForCruise が学習した発進遅れ (s) と巡航速度 (m/s)
+///   start_delay / cruise_speed / accel_tau : PreviewForCruise が学習した発進遅れ (s)・巡航速度 (m/s)・加速の時定数 (s)
+///   start_cruise_speed    : PreviewForCruise が学習した発進後の到達速度 (m/s)
 /// </summary>
 public class PreviewPositionErrorLogger : MonoBehaviour
 {
@@ -152,7 +153,9 @@ public class PreviewPositionErrorLogger : MonoBehaviour
             preview.StartPredicting ? "1" : "0",
             F(preview.EstimatedSpeed),
             F(preview.StartDelay),
-            F(preview.CruiseSpeed)));
+            F(preview.CruiseSpeed),
+            F(preview.AccelTimeConstant),
+            F(preview.StartCruiseSpeed)));
 
         if (++linesSinceFlush >= 30)
         {
@@ -242,7 +245,7 @@ public class PreviewPositionErrorLogger : MonoBehaviour
                          "predict_err_xz,predict_err_3d," +
                          "predict_err_lon,predict_err_lat,predict_err_lon_travel," +
                          "predict_time,path_valid,reversing," +
-                         "path_age,start_predicting,estimated_speed,start_delay,cruise_speed");
+                         "path_age,start_predicting,estimated_speed,start_delay,cruise_speed,accel_tau,start_cruise_speed");
         linesSinceFlush = 0;
         sampleTimer = 0f;
         Debug.Log("[PreviewPositionErrorLogger] 記録開始: " + CurrentFilePath);

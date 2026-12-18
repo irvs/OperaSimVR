@@ -18,7 +18,7 @@ public class PreviewForCruise : MonoBehaviour
     [Tooltip("速度推定の窓 (s)。実機姿勢の受信ごとに走行距離を積算し、この時間で割る")]
     public float SpeedWindow = 1.0f;
     [Tooltip("この時間 (s) 姿勢が更新されなければ停止とみなす")]
-    public float SpeedStaleTime = 0.6f;
+    public float SpeedStaleTime = 1.5f;
     [Tooltip("実機の経路からの横ずれを予測位置に引き継ぐ割合 (0 で補正なし)")]
     [Range(0f, 1f)] public float LateralOffsetGain = 0.5f;
     [Tooltip("横ずれ補正の最大量 (m)")]
@@ -41,8 +41,17 @@ public class PreviewForCruise : MonoBehaviour
     public float CruiseLearnTimeConstant = 10f;
     [Tooltip("学習に使う速度の上限 (m/s)。姿勢の飛びによる外れ値対策")]
     public float MaxCruiseSpeed = 2.0f;
-    [Tooltip("発進時の加速の時定数 (s)")]
+    [Tooltip("発進時の加速の時定数 (s)。LearnAccelTimeConstant が true なら実測から更新される")]
     public float AccelTimeConstant = 1.0f;
+    [Tooltip("発進時の加速の時定数を、毎回の発進から学習する")]
+    public bool LearnAccelTimeConstant = true;
+    [Tooltip("学習する時定数の下限・上限 (s)")]
+    public float MinAccelTimeConstant = 0.2f;
+    public float MaxAccelTimeConstant = 4.0f;
+    [Tooltip("発進後に到達する速度 (m/s)。走行中の巡航速度より遅いことが多いので別に持つ。LearnStartCruiseSpeed が true なら実測から更新される")]
+    public float StartCruiseSpeed = 0.8f;
+    [Tooltip("発進後の到達速度を、毎回の発進から学習する")]
+    public bool LearnStartCruiseSpeed = true;
     [Tooltip("この速度 (m/s) 未満なら停止中とみなす")]
     public float StoppedSpeed = 0.1f;
     [Tooltip("StartDelay からこの時間 (s) が過ぎても動かなければ、発進予測を取り消す")]
@@ -51,8 +60,9 @@ public class PreviewForCruise : MonoBehaviour
     public bool StartPredicting;
 
     [Header("外れ値対策")]
-    [Tooltip("姿勢の1回の更新でこの速度 (m/s) を超える移動は位置の飛びとみなし、速度推定をリセットする")]
-    public float MaxPlausibleSpeed = 3.0f;
+    [Tooltip("姿勢の1回の更新でこの距離 (m) を超える移動は位置の飛びとみなし、速度推定をリセットする。" +
+             "姿勢メッセージはまとめて届くことがあり更新間隔が当てにならないので、速さではなく距離で判定する")]
+    public float MaxPoseJump = 2.0f;
     [Tooltip("経路を一度も受信していない間はプレビューを動かさない（シーンに保存された古い経路を使わない）")]
     public bool RequirePathReceived = true;
 
@@ -423,8 +433,7 @@ public class PreviewForCruise : MonoBehaviour
             if (hasLastPose && poseTrack.Count > 0)
             {
                 float step = HorizontalDistance(currentPos, lastPose);
-                float stepDt = Mathf.Max(now - poseTrack[poseTrack.Count - 1].time, 0.02f);
-                if (step / stepDt > MaxPlausibleSpeed)
+                if (step > MaxPoseJump)
                 {
                     // 位置の飛び（自己位置推定の外れ等）: 距離に加えず、速度推定をやり直す
                     poseTrack.Clear();
@@ -452,13 +461,13 @@ public class PreviewForCruise : MonoBehaviour
     // ---------------------------
     // 発進予測
     // 停止中に新しい経路を受信したら、StartDelay 後に実機が発進し、時定数 AccelTimeConstant で
-    // CruiseSpeed まで加速すると仮定して、PredictTime 秒間の走行距離を求める。
+    // StartCruiseSpeed まで加速すると仮定して、PredictTime 秒間の走行距離を求める。
     // 実測速度から求めた距離の方が大きければそちらを使う。
     // ---------------------------
     float ApplyStartPrediction(float speed, float measuredDistance, Vector3 currentPos)
     {
         float now = Time.time;
-        if (LearnStartDelay) UpdateStartDelayLearning(speed, currentPos, now);
+        if (LearnStartDelay || LearnAccelTimeConstant || LearnStartCruiseSpeed) UpdateStartDelayLearning(speed, currentPos, now);
 
         // 走行中の速度から巡航速度を学習
         if (LearnCruiseSpeed && !StartPredicting && speed > 0.5f * CruiseSpeed)
@@ -492,7 +501,7 @@ public class PreviewForCruise : MonoBehaviour
         if (!StartPredicting) return measuredDistance;
 
         // 巡航速度近くまで加速したら、実測速度による予測に戻す
-        if (speed >= 0.8f * CruiseSpeed)
+        if (speed >= 0.8f * StartCruiseSpeed)
         {
             StartPredicting = false;
             return measuredDistance;
@@ -511,18 +520,31 @@ public class PreviewForCruise : MonoBehaviour
     }
 
     // ---------------------------
-    // 発進遅れの学習
-    // 経路受信後にいったん停止し、そこから StartDetectDistance 動いた時刻を測る。
-    // 加速モデルでその距離を進むのに要する時間を差し引いたものを、今回の発進遅れとする。
+    // 発進モデル (発進遅れ・加速の時定数・到達速度) の学習
+    // 経路受信後にいったん停止し、そこから 0.3 / 1.0 / 3.0 m 動いた時刻 t1, t2, t3 (受信からの経過時間) を測る。
+    //   時定数 τ と到達速度 Vc : 加速モデルでの到達時間の差が (t2 - t1), (t3 - t2) に最も合う組
+    //   発進遅れ               : t1 から、そのモデルで 0.3 m 進むのにかかる時間を引いたもの
+    // 1 回ごとの値はばらつくので、それぞれ直近の観測の中央値を使う
     // ---------------------------
     const float StartDetectDistance = 0.3f;
-    const float DelayLearnRate = 0.3f;
-    const float DelayLearnTimeout = 8f;
+    const float StartDetectDistance2 = 1.0f;
+    const float StartDetectDistance3 = 3.0f;
+    const int LearnHistorySize = 9;   // 直近この回数の観測の中央値を使う（たまに長く待つ発進などの外れ値対策）
+    const float DelayLearnTimeout = 12f;
+    readonly List<float> observedDelays = new List<float>();
+    readonly List<float> observedTaus = new List<float>();
+    readonly List<float> observedStartCruise = new List<float>();
+    float learnT1 = -1f, learnT2 = -1f;
 
     void UpdateStartDelayLearning(float speed, Vector3 currentPos, float now)
     {
         if (!delayLearning) return;
-        if (now - learnRxTime > DelayLearnTimeout) { delayLearning = false; return; }
+        if (now - learnRxTime > DelayLearnTimeout)
+        {
+            FinishPartialLearning();
+            delayLearning = false;
+            return;
+        }
 
         if (!stopSeen)
         {
@@ -530,39 +552,114 @@ public class PreviewForCruise : MonoBehaviour
             {
                 stopSeen = true;
                 stopPos = currentPos;
+                learnT1 = learnT2 = -1f;
             }
             return;
         }
+        float moved = HorizontalDistance(currentPos, stopPos);
+        float elapsed = now - learnRxTime;
         // 停止中の位置の揺れで基準がずれないよう、まだ遅い間は停止位置を更新
-        if (speed < StoppedSpeed && HorizontalDistance(currentPos, stopPos) < 0.05f) stopPos = currentPos;
+        if (learnT1 < 0f && speed < StoppedSpeed && moved < 0.05f) stopPos = currentPos;
 
-        if (HorizontalDistance(currentPos, stopPos) >= StartDetectDistance)
+        if (learnT1 < 0f) { if (moved >= StartDetectDistance) learnT1 = elapsed; return; }
+        if (learnT2 < 0f) { if (moved >= StartDetectDistance2) learnT2 = elapsed; return; }
+        if (moved >= StartDetectDistance3)
         {
-            float observed = (now - learnRxTime) - TimeToTravel(StartDetectDistance);
-            if (observed >= 0f && observed <= 5f)
-                StartDelay += DelayLearnRate * (observed - StartDelay);
+            FitStartModel(learnT1, learnT2, elapsed);
             delayLearning = false;
         }
     }
 
-    // 加速モデルで距離 dist を進むのにかかる時間 (二分法)
-    float TimeToTravel(float dist)
+    // 3 点がそろった: 時定数・到達速度・遅れを同時に求める (格子探索)
+    void FitStartModel(float t1, float t2, float t3)
     {
-        if (CruiseSpeed <= 1e-3f) return 0f;
-        float lo = 0f, hi = 20f;
+        float tauLo = LearnAccelTimeConstant ? MinAccelTimeConstant : AccelTimeConstant;
+        float tauHi = LearnAccelTimeConstant ? MaxAccelTimeConstant : AccelTimeConstant;
+        float vcLo = LearnStartCruiseSpeed ? 0.2f : StartCruiseSpeed;
+        float vcHi = LearnStartCruiseSpeed ? MaxCruiseSpeed : StartCruiseSpeed;
+
+        float bestErr = float.MaxValue, bestTau = AccelTimeConstant, bestVc = StartCruiseSpeed;
+        for (float tau = tauLo; tau <= tauHi + 1e-4f; tau += 0.1f)
+        {
+            for (float vc = vcLo; vc <= vcHi + 1e-4f; vc += 0.05f)
+            {
+                float a = TimeToTravel(StartDetectDistance, tau, vc);
+                float b = TimeToTravel(StartDetectDistance2, tau, vc);
+                float c = TimeToTravel(StartDetectDistance3, tau, vc);
+                float e1 = (b - a) - (t2 - t1), e2 = (c - b) - (t3 - t2);
+                float err = e1 * e1 + e2 * e2;
+                if (err < bestErr) { bestErr = err; bestTau = tau; bestVc = vc; }
+            }
+        }
+
+        if (LearnAccelTimeConstant) AccelTimeConstant = AddObservation(observedTaus, bestTau);
+        if (LearnStartCruiseSpeed) StartCruiseSpeed = AddObservation(observedStartCruise, bestVc);
+        AddDelayObservation(t1 - TimeToTravel(StartDetectDistance, bestTau, bestVc));
+    }
+
+    // 3 m に届く前に打ち切られた: 得られた点の分だけ、現在のモデルで学習
+    void FinishPartialLearning()
+    {
+        if (learnT2 >= 0f && LearnAccelTimeConstant)
+            AccelTimeConstant = AddObservation(observedTaus, SolveTau(learnT2 - learnT1));
+        if (learnT1 >= 0f)
+            AddDelayObservation(learnT1 - TimeToTravel(StartDetectDistance, AccelTimeConstant, StartCruiseSpeed));
+    }
+
+    void AddDelayObservation(float observed)
+    {
+        if (!LearnStartDelay || observed < 0f || observed > 5f) return;
+        StartDelay = AddObservation(observedDelays, observed);
+    }
+
+    static float AddObservation(List<float> history, float value)
+    {
+        history.Add(value);
+        if (history.Count > LearnHistorySize) history.RemoveAt(0);
+        return Median(history);
+    }
+
+    // 現在の到達速度で、0.3 m と 1.0 m の到達時間の差が dt になる時定数 (二分法。τ が大きいほど差は大きい)
+    float SolveTau(float dt)
+    {
+        float lo = MinAccelTimeConstant, hi = MaxAccelTimeConstant;
         for (int i = 0; i < 30; i++)
         {
             float mid = 0.5f * (lo + hi);
-            if (AccelDistance(mid) < dist) lo = mid; else hi = mid;
+            float d = TimeToTravel(StartDetectDistance2, mid, StartCruiseSpeed) - TimeToTravel(StartDetectDistance, mid, StartCruiseSpeed);
+            if (d < dt) lo = mid; else hi = mid;
+        }
+        return 0.5f * (lo + hi);
+    }
+
+    static float Median(List<float> values)
+    {
+        var sorted = new List<float>(values);
+        sorted.Sort();
+        int n = sorted.Count;
+        return (n % 2 == 1) ? sorted[n / 2] : 0.5f * (sorted[n / 2 - 1] + sorted[n / 2]);
+    }
+
+    // 加速モデルで距離 dist を進むのにかかる時間 (二分法)
+    static float TimeToTravel(float dist, float tau, float vc)
+    {
+        if (vc <= 1e-3f) return 0f;
+        float lo = 0f, hi = 60f;
+        for (int i = 0; i < 30; i++)
+        {
+            float mid = 0.5f * (lo + hi);
+            if (AccelDistance(mid, tau, vc) < dist) lo = mid; else hi = mid;
         }
         return 0.5f * (lo + hi);
     }
 
     // 発進から x 秒間の走行距離 (v(t) = Vc (1 - exp(-t/τ)) の積分)
-    float AccelDistance(float x)
+    float AccelDistance(float x) => AccelDistance(x, AccelTimeConstant, StartCruiseSpeed);
+
+    static float AccelDistance(float x, float tau, float vc)
     {
-        float tau = Mathf.Max(0.01f, AccelTimeConstant);
-        return CruiseSpeed * (x - tau * (1f - Mathf.Exp(-x / tau)));
+        tau = Mathf.Max(0.01f, tau);
+        return vc * (x - tau * (1f - Mathf.Exp(-x / tau)));
     }
 
     // ---------------------------
