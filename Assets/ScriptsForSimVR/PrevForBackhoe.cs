@@ -28,6 +28,17 @@ public class PrevForBackhoe : MonoBehaviour
 
     private double playbackStartTime = -1;
 
+    [Header("評価用 (読み取り専用)")]
+    [Tooltip("プレビューに関節角を適用したことがあるか")]
+    public bool HasPreviewJoints;
+    [Tooltip("現在プレビューに適用している関節角 (rad, トピックと同じ定義: swing, boom, arm, bucket)")]
+    public double[] PreviewJoints = new double[4];
+    [Tooltip("現在表示している計画点の time_from_start (s)")]
+    public double PreviewPlanTime;
+
+    // 再生経過時間に対して何秒先の計画点を表示しているか
+    public double LeadTime => PreviewTime - 1.0;
+
 
     void Start()
     {
@@ -65,7 +76,7 @@ public class PrevForBackhoe : MonoBehaviour
         double elapsed = Time.timeAsDouble - playbackStartTime;
 
         // ここが重要！
-        double previewTime = elapsed + PreviewTime - 1;
+        double previewTime = elapsed + LeadTime;
 
         // previewTime に最も近いステップを探す
         int previewIndex = FindPreviewIndex(previewTime);
@@ -76,6 +87,10 @@ public class PrevForBackhoe : MonoBehaviour
         var pt = PlanPosition[previewIndex];
 
         ApplyJointAngles(pt.joints);
+
+        for (int i = 0; i < 4 && i < pt.joints.Count; i++) PreviewJoints[i] = pt.joints[i];
+        PreviewPlanTime = pt.time;
+        HasPreviewJoints = true;
     }
 
     void ApplyJointAngles(List<double> joints)

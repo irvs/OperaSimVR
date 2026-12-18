@@ -13,6 +13,8 @@ public class JointSubscriber : MonoBehaviour
     private string SubscribeJointTopicName;
     private ModeSelector mode;
     public List<double> JointPositions;
+    [Tooltip("最後に関節角を受信した時刻 (Time.timeAsDouble)。未受信は -1")]
+    public double LastReceivedTime = -1;
     ROSConnection ros;
     [Header("Objects")]
     GameObject Excavator;
@@ -52,7 +54,8 @@ public class JointSubscriber : MonoBehaviour
         {
             for (int i = 0; i < 4; i++)
                 JointPositions[i] = msg.position[i];
-            
+            LastReceivedTime = Time.timeAsDouble;
+
             if (JointChengeSw == true)
             {
                 SwingObject.localRotation = Quaternion.Euler(0, -(float)(JointPositions[0] * Mathf.Rad2Deg - OffsetSwing), 0);
