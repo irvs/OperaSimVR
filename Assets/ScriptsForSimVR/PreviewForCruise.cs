@@ -608,8 +608,9 @@ public class PreviewForCruise : MonoBehaviour
 
     void AddDelayObservation(float observed)
     {
-        if (!LearnStartDelay || observed < 0f || observed > 5f) return;
-        StartDelay = AddObservation(observedDelays, observed);
+        // 負の値はモデルが合わなかった回。捨てると中央値が大きい側に偏るので、0 として数える
+        if (!LearnStartDelay || observed < -1.5f || observed > 5f) return;
+        StartDelay = AddObservation(observedDelays, Mathf.Max(0f, observed));
     }
 
     static float AddObservation(List<float> history, float value)
