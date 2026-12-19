@@ -23,6 +23,10 @@ public class PreviewForCruise : MonoBehaviour
     [Range(0f, 1f)] public float LateralOffsetGain = 0.5f;
     [Tooltip("横ずれ補正の最大量 (m)")]
     public float MaxLateralOffset = 1.0f;
+    [Tooltip("実機が停止したらプレビューを実機の位置に合わせる。発進予測中は経路に沿って進めつつ、横方向の位置だけ実機に合わせる")]
+    public bool SnapToMachineWhenStopped = true;
+    [Tooltip("動き出した後、横ずれ補正を目標値 (LateralOffsetGain 倍) まで移す時定数 (s)。0 で即時")]
+    public float LateralOffsetRecoverTime = 1.0f;
 
     [Header("発進予測 (経路受信 = 発進とみなす)")]
     [Tooltip("停止中に新しい経路を受信したら、実機が発進するとみなして予測する")]
@@ -70,6 +74,8 @@ public class PreviewForCruise : MonoBehaviour
     public float EstimatedSpeed;
     [Tooltip("確認用: 実機の経路からの横ずれ (m, + が経路の右)")]
     public float MachineCrossTrack;
+    [Tooltip("確認用: 予測位置に加えている横ずれ補正 (m)")]
+    public float AppliedLateralOffset;
 
     [Header("回転設定")]
     [Tooltip("モデルの前方向が+Zでない場合の補正角 (deg)")]
@@ -288,8 +294,24 @@ public class PreviewForCruise : MonoBehaviour
             Vector3 rightHere = SegmentRight(path, seg);
             Vector3 d = localPos - proj; d.y = 0f;
             MachineCrossTrack = Vector3.Dot(d, rightHere);
-            float lateral = Mathf.Clamp(LateralOffsetGain * MachineCrossTrack, -MaxLateralOffset, MaxLateralOffset);
-            local += SegmentRight(path, previewSeg) * lateral;
+            float lateralTarget = Mathf.Clamp(LateralOffsetGain * MachineCrossTrack, -MaxLateralOffset, MaxLateralOffset);
+            if (SnapToMachineWhenStopped && speed < StoppedSpeed)
+            {
+                // 停止中: 横方向は実機のずれをそのまま使う (上限なし)
+                AppliedLateralOffset = MachineCrossTrack;
+                if (StartPredicting)
+                    local += SegmentRight(path, previewSeg) * AppliedLateralOffset; // 発進予測中は経路に沿って先に進める
+                else
+                    local = new Vector3(localPos.x, local.y, localPos.z);           // それ以外は実機の位置に重ねる (高さは後で terrain から求める)
+            }
+            else
+            {
+                // 走行中: プレビューが横に飛ばないよう、目標値までなめらかに移す
+                AppliedLateralOffset = (LateralOffsetRecoverTime > 0f)
+                    ? Mathf.Lerp(AppliedLateralOffset, lateralTarget, 1f - Mathf.Exp(-Time.deltaTime / LateralOffsetRecoverTime))
+                    : lateralTarget;
+                local += SegmentRight(path, previewSeg) * AppliedLateralOffset;
+            }
 
             previewPos = local + Reference.transform.position;
         }
