@@ -19,6 +19,10 @@ public class PreviewForCruise : MonoBehaviour
     public float SpeedWindow = 1.0f;
     [Tooltip("この時間 (s) 姿勢が更新されなければ停止とみなす")]
     public float SpeedStaleTime = 1.5f;
+    [Tooltip("速度推定の時刻に姿勢メッセージの header.stamp を使う (false または stamp が無いときは受信時刻)")]
+    public bool UsePoseStamp = true;
+    [Tooltip("速度推定に header.stamp を使っているか (確認用)")]
+    public bool UsingPoseStamp = false;
     [Tooltip("実機の経路からの横ずれを予測位置に引き継ぐ割合 (0 で補正なし)")]
     [Range(0f, 1f)] public float LateralOffsetGain = 0.5f;
     [Tooltip("横ずれ補正の最大量 (m)")]
@@ -158,10 +162,13 @@ public class PreviewForCruise : MonoBehaviour
     private float timer = 0f;
 
     // 改良版の速度推定用: 姿勢更新ごとの (時刻, 積算走行距離)
-    readonly List<(float time, float arc)> poseTrack = new List<(float, float)>();
+    // time は header.stamp (秒) または受信時刻 (Time.time)
+    readonly List<(double time, float arc)> poseTrack = new List<(double, float)>();
     Vector3 lastPose;
     bool hasLastPose = false;
     float arcLength = 0f;
+    int lastPoseReceiveCount = -1;   // 最後に取り込んだ PoseSubscriber.PoseReceiveCount
+    float lastSampleUnityTime = -1f; // 最後に姿勢を取り込んだ Time.time (停止判定用)
 
     // 発進予測用
     int lastPathReceiveCount = -1;
@@ -445,13 +452,40 @@ public class PreviewForCruise : MonoBehaviour
     // ---------------------------
     // 改良版の速度推定
     // 実機の姿勢が更新されたときだけ走行距離 (水平) を積算し、直近 SpeedWindow 秒の距離 / 時間 を速度とする。
-    // 固定間隔のサンプリングより発進・停止への追従が速く、受信周期とのずれによる揺れも小さい
+    // 時刻には姿勢メッセージの header.stamp を使い、通信遅れのばらつきが速度の揺れにならないようにする。
+    // stamp が入っていない (0) ときや UsePoseStamp = false のときは受信時刻 (Time.time) を使う。
     // ---------------------------
     float CalcEventSpeed(Vector3 currentPos)
     {
         float now = Time.time;
-        if (!hasLastPose || (currentPos - lastPose).sqrMagnitude > 1e-10f)
+        double stamp = MachinePoseSubscriber.LastPoseStamp;
+        bool useStamp = UsePoseStamp && stamp > 0;
+        if (useStamp != UsingPoseStamp)
         {
+            // 時刻の基準が変わったら、異なる時計の値が混ざらないように推定をやり直す
+            poseTrack.Clear();
+            UsingPoseStamp = useStamp;
+        }
+
+        // 新しい姿勢の取り込み
+        //   stamp を使うとき: メッセージを受信するたび (停止中の同じ位置も 0 m 移動として取り込む)
+        //   受信時刻を使うとき: 位置が変わったとき (従来どおり)
+        bool newSample = useStamp
+            ? MachinePoseSubscriber.PoseReceiveCount != lastPoseReceiveCount
+            : (!hasLastPose || (currentPos - lastPose).sqrMagnitude > 1e-10f);
+        if (newSample)
+        {
+            double t = useStamp ? stamp : now;
+            if (poseTrack.Count > 0 && t <= poseTrack[poseTrack.Count - 1].time)
+            {
+                // stamp が進んでいない / 戻った (同じ stamp の再送、時計のリセット等)
+                if (t < poseTrack[poseTrack.Count - 1].time - 0.5) poseTrack.Clear();
+                else newSample = false;
+            }
+        }
+        if (newSample)
+        {
+            double t = useStamp ? stamp : now;
             if (hasLastPose && poseTrack.Count > 0)
             {
                 float step = HorizontalDistance(currentPos, lastPose);
@@ -465,19 +499,22 @@ public class PreviewForCruise : MonoBehaviour
             }
             lastPose = currentPos;
             hasLastPose = true;
-            poseTrack.Add((now, arcLength));
+            lastSampleUnityTime = now;
+            poseTrack.Add((t, arcLength));
         }
+        lastPoseReceiveCount = MachinePoseSubscriber.PoseReceiveCount;
 
+        if (poseTrack.Count == 0) return 0f;
         var latest = poseTrack[poseTrack.Count - 1];
         while (poseTrack.Count > 2 && poseTrack[1].time <= latest.time - SpeedWindow) poseTrack.RemoveAt(0);
 
-        // しばらく姿勢が更新されていなければ停止
-        if (now - latest.time > SpeedStaleTime) return 0f;
+        // しばらく姿勢が更新されていなければ停止 (受信側の時刻で判定)
+        if (now - lastSampleUnityTime > SpeedStaleTime) return 0f;
 
         var first = poseTrack[0];
-        float dt = latest.time - first.time;
-        if (dt < 0.05f) return 0f;
-        return (latest.arc - first.arc) / dt;
+        double dt = latest.time - first.time;
+        if (dt < 0.05) return 0f;
+        return (float)((latest.arc - first.arc) / dt);
     }
 
     // ---------------------------

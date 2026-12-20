@@ -21,6 +21,8 @@ using UnityEngine;
 ///   estimated_speed       : PreviewForCruise の推定速度 (m/s)
 ///   start_delay / cruise_speed / accel_tau : PreviewForCruise が学習した発進遅れ (s)・巡航速度 (m/s)・加速の時定数 (s)
 ///   start_cruise_speed    : PreviewForCruise が学習した発進後の到達速度 (m/s)
+///   pose_stamp            : 最後に受信した実機姿勢の header.stamp (s)。0 以下なら stamp なし
+///   using_pose_stamp      : PreviewForCruise が速度推定に header.stamp を使っていれば 1
 /// </summary>
 public class PreviewPositionErrorLogger : MonoBehaviour
 {
@@ -155,7 +157,9 @@ public class PreviewPositionErrorLogger : MonoBehaviour
             F(preview.StartDelay),
             F(preview.CruiseSpeed),
             F(preview.AccelTimeConstant),
-            F(preview.StartCruiseSpeed)));
+            F(preview.StartCruiseSpeed),
+            machinePose != null ? machinePose.LastPoseStamp.ToString("F4", IC) : "",
+            preview.UsingPoseStamp ? "1" : "0"));
 
         if (++linesSinceFlush >= 30)
         {
@@ -245,7 +249,7 @@ public class PreviewPositionErrorLogger : MonoBehaviour
                          "predict_err_xz,predict_err_3d," +
                          "predict_err_lon,predict_err_lat,predict_err_lon_travel," +
                          "predict_time,path_valid,reversing," +
-                         "path_age,start_predicting,estimated_speed,start_delay,cruise_speed,accel_tau,start_cruise_speed");
+                         "path_age,start_predicting,estimated_speed,start_delay,cruise_speed,accel_tau,start_cruise_speed,pose_stamp,using_pose_stamp");
         linesSinceFlush = 0;
         sampleTimer = 0f;
         Debug.Log("[PreviewPositionErrorLogger] 記録開始: " + CurrentFilePath);

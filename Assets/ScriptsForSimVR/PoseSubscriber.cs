@@ -49,6 +49,20 @@ public class PoseSubscriber : MonoBehaviour
     public Quaternion MapMachineRotation;
     DumpVesselSubscriber MachineUpperJoints;
 
+    // 最後に受信した姿勢メッセージの header.stamp (秒)。0 以下なら stamp が入っていない
+    public double LastPoseStamp = -1;
+    // 最後に姿勢メッセージを受信した時刻 (Time.time)
+    public float LastPoseReceivedTime = -1f;
+    // 受信した姿勢メッセージの数 (同じフレームに複数届いても数える)
+    public int PoseReceiveCount = 0;
+
+    void RecordStamp(RosMessageTypes.BuiltinInterfaces.TimeMsg stamp)
+    {
+        LastPoseStamp = stamp.sec + stamp.nanosec * 1e-9;
+        LastPoseReceivedTime = Time.time;
+        PoseReceiveCount++;
+    }
+
     void Start()
     {
         targetObject = this.gameObject;
@@ -81,6 +95,7 @@ public class PoseSubscriber : MonoBehaviour
 
     void CallbackPS(PoseStampedMsg msg)
     {
+        RecordStamp(msg.header.stamp);
         newPosition = new Vector3((float)msg.pose.position.x, (float)msg.pose.position.z, (float)msg.pose.position.y);
         newRotation = new((float)msg.pose.orientation.y * (-1), (float)msg.pose.orientation.z, (float)msg.pose.orientation.x, (float)msg.pose.orientation.w * (-1));
         PoseCheanger(newPosition, newRotation, MachineManager.Offset_z, MachineManager.Offset_y, MachineManager.Offset_x, MachineManager.OffsetRotation_x, MachineManager.OffsetRotation_y, MachineManager.OffsetRotation_z);
@@ -88,6 +103,7 @@ public class PoseSubscriber : MonoBehaviour
 
     void CallbackOd(OdometryMsg msg)
     {
+        RecordStamp(msg.header.stamp);
         newPosition = new Vector3((float)msg.pose.pose.position.x, (float)msg.pose.pose.position.z, (float)msg.pose.pose.position.y);
         newRotation = new((float)msg.pose.pose.orientation.y * (-1), (float)msg.pose.pose.orientation.z, (float)msg.pose.pose.orientation.x, (float)msg.pose.pose.orientation.w * (-1));
         PoseCheanger(newPosition, newRotation, MachineManager.Offset_z, MachineManager.Offset_y, MachineManager.Offset_x, MachineManager.OffsetRotation_x, MachineManager.OffsetRotation_y, MachineManager.OffsetRotation_z);
