@@ -73,6 +73,25 @@ public class PreviewForCruise : MonoBehaviour
     [Tooltip("確認用: 発進予測中か")]
     public bool StartPredicting;
 
+    [Header("発進前のその場旋回 (Nav2 Rotation Shim Controller)")]
+    [Tooltip("経路の向きと機械の向きが大きく違うとき、その場で旋回してから発進すると予測する")]
+    public bool PredictRotateBeforeStart = true;
+    [Tooltip("Rotation Shim の angular_dist_threshold (deg)。経路の向きとの差がこれより大きいと旋回し、これ以下になったら発進する")]
+    public float ShimAngularDistThresholdDeg = 45f;
+    [Tooltip("Rotation Shim の forward_sampling_distance (m)。経路の始点からこの距離以上離れた最初の点の方向を経路の向きとする")]
+    public float ShimForwardSamplingDistance = 0.5f;
+    [Tooltip("後退で経路をたどれる場合 true。向きの差が 90° を超えるときは後ろ向きとの差で判定する" +
+             "（実機のログでは、真後ろに向かう経路は旋回せずに後退で発進していた）")]
+    public bool ShimAllowReverse = true;
+    [Tooltip("その場旋回の角速度 (deg/s)。LearnRotateSpeed が true なら実測から更新される")]
+    public float RotateSpeed = 20f;
+    [Tooltip("その場旋回の角速度を、毎回の旋回から学習する")]
+    public bool LearnRotateSpeed = true;
+    [Tooltip("確認用: 経路の向きと機械の向きの差 (deg)")]
+    public float StartHeadingError;
+    [Tooltip("確認用: 発進前の旋回を待っているか")]
+    public bool RotatingBeforeStart;
+
     [Header("外れ値対策")]
     [Tooltip("姿勢の1回の更新でこの距離 (m) を超える移動は位置の飛びとみなし、速度推定をリセットする。" +
              "姿勢メッセージはまとめて届くことがあり更新間隔が当てにならないので、速さではなく距離で判定する")]
@@ -186,6 +205,17 @@ public class PreviewForCruise : MonoBehaviour
     bool stopSeen = false;        // 受信後に停止したか
     float learnRxTime;
     Vector3 stopPos;
+
+    // 発進前の旋回用
+    float rotStartTime = -1f;     // 旋回が始まったと判定した時刻 (-1: まだ)
+    Vector3 rotStartFwd;          // そのときの機械の前方向
+    Vector3 rotRxPos;             // 経路受信時の位置
+    Vector3 rotRxFwd;             // 経路受信時の機械の前方向
+    Vector3 rotPathDir;           // 経路受信時に求めた経路の向き (機械の位置から経路上の点への方向)。
+                                  // その場旋回中は位置がほぼ変わらないので固定し、後退などで点を通り過ぎても向きが反転しないようにする
+    float learnRotDuration = 0f;  // 今回の旋回にかかった時間 (s)。発進遅れの学習で差し引く
+    readonly List<float> observedRotateSpeeds = new List<float>();
+    const float RotateDetectAngle = 3f;  // 向きの差がこれだけ減ったら旋回開始とみなす (deg)
 
     void Start()
     {
@@ -581,13 +611,32 @@ public class PreviewForCruise : MonoBehaviour
                 delayLearning = true;
                 stopSeen = false;
                 learnRxTime = PathSub.LastReceivedTime;
+                learnRotDuration = 0f;
+
+                // 経路の向きとの差が大きければ、その場旋回が終わってから発進する
+                RotatingBeforeStart = false;
+                if (PredictRotateBeforeStart && TryPathDirection(currentPos, out Vector3 pathDir))
+                {
+                    float err = HeadingError(pathDir);
+                    StartHeadingError = err;
+                    if (err > ShimAngularDistThresholdDeg)
+                    {
+                        RotatingBeforeStart = true;
+                        rotStartTime = -1f;
+                        rotRxPos = currentPos;
+                        rotRxFwd = MachineForward();
+                        rotPathDir = pathDir;
+                    }
+                }
             }
         }
 
         if (!StartPredicting) return measuredDistance;
 
-        // 巡航速度近くまで加速したら、実測速度による予測に戻す
-        if (speed >= 0.8f * StartCruiseSpeed)
+        if (RotatingBeforeStart) UpdateRotationBeforeStart(now, currentPos);
+
+        // 巡航速度近くまで加速したら、実測速度による予測に戻す (旋回中の見かけの速度では戻さない)
+        if (!RotatingBeforeStart && speed >= 0.8f * StartCruiseSpeed)
         {
             StartPredicting = false;
             return measuredDistance;
@@ -602,7 +651,117 @@ public class PreviewForCruise : MonoBehaviour
         float a = Mathf.Max(0f, now - predictedStartTime);
         float b = Mathf.Max(0f, now + PredictTime - predictedStartTime);
         float modelDistance = AccelDistance(b) - AccelDistance(a);
+        // 旋回中は旋回軸と位置の基準点がずれていると位置が動いて速度が出るが、前には進んでいないので実測速度は使わない
+        if (RotatingBeforeStart) return modelDistance;
         return Mathf.Max(measuredDistance, modelDistance);
+    }
+
+    // ---------------------------
+    // 発進前のその場旋回 (Nav2 Rotation Shim Controller)
+    // 経路を受け取ると、機械の向きと経路の向き (始点から ShimForwardSamplingDistance 以上離れた最初の点への方向) の差が
+    // ShimAngularDistThresholdDeg を超えていればその場で旋回し、差がしきい値以下になった時点で通常の制御に移って発進する。
+    // 毎フレーム実際の向きから残りの角度を求め、発進時刻 = 旋回の終わる時刻 として予測する。
+    // ---------------------------
+    void UpdateRotationBeforeStart(float now, Vector3 currentPos)
+    {
+        Vector3 fwd = MachineForward();
+        if (fwd.sqrMagnitude < 1e-6f)
+        {
+            RotatingBeforeStart = false;
+            return;
+        }
+        float err = HeadingError(rotPathDir);
+        StartHeadingError = err;
+        float yawChange = Vector3.Angle(rotRxFwd, fwd);   // 受信時からの実際の向きの変化 (deg)
+
+        // 旋回の開始を検出 (実際の向きの変化で判定)
+        if (rotStartTime < 0f && yawChange >= RotateDetectAngle)
+        {
+            rotStartTime = now - RotateDetectAngle / Mathf.Max(1f, RotateSpeed);
+            rotStartFwd = rotRxFwd;
+        }
+
+        // 向きをほとんど変えずに動き出した (後退で経路をたどった等): 旋回の仮定をやめる
+        if (HorizontalDistance(currentPos, rotRxPos) > 0.5f && yawChange < 10f)
+        {
+            RotatingBeforeStart = false;
+            predictedStartTime = Mathf.Min(predictedStartTime, now);
+            return;
+        }
+
+        float remaining = err - ShimAngularDistThresholdDeg;
+        if (remaining <= 0f)
+        {
+            // 旋回が終わった: ここから発進する
+            RotatingBeforeStart = false;
+            predictedStartTime = now;
+            if (rotStartTime >= 0f)
+            {
+                float dur = now - rotStartTime;
+                learnRotDuration = dur;
+                if (LearnRotateSpeed && dur > 0.2f)
+                {
+                    float observed = Vector3.Angle(rotStartFwd, fwd) / dur;
+                    if (observed > 2f && observed < 180f)
+                        RotateSpeed = AddObservation(observedRotateSpeeds, observed);
+                }
+            }
+            return;
+        }
+
+        float rotateTime = remaining / Mathf.Max(1f, RotateSpeed);
+        if (rotStartTime < 0f)
+        {
+            // まだ旋回が始まっていない: 発進遅れの後に旋回が始まる
+            predictedStartTime = Mathf.Max(now, learnRxTime + StartDelay) + rotateTime;
+
+            // 遅れを大きく過ぎても旋回しなければ、旋回の仮定をやめる
+            if (now > learnRxTime + StartDelay + StartCancelTime + 2f)
+            {
+                RotatingBeforeStart = false;
+                predictedStartTime = now;
+            }
+        }
+        else
+        {
+            predictedStartTime = now + rotateTime;
+        }
+    }
+
+    // 経路の向き。Rotation Shim と同じく、経路の始点から ShimForwardSamplingDistance 以上離れた
+    // 最初の点 (なければ終点) への、機械の位置からの方向 (水平)
+    bool TryPathDirection(Vector3 currentPos, out Vector3 dir)
+    {
+        dir = Vector3.zero;
+        List<Vector3> path = PathSub.PathPoints;
+        if (path == null || path.Count < 2) return false;
+
+        Vector3 p0 = path[0];
+        Vector3 sample = path[path.Count - 1];
+        for (int i = 1; i < path.Count; i++)
+        {
+            if (HorizontalDistance(path[i], p0) >= ShimForwardSamplingDistance) { sample = path[i]; break; }
+        }
+
+        Vector3 localPos = currentPos - Reference.transform.position;
+        dir = sample - localPos; dir.y = 0f;
+        return dir.sqrMagnitude > 1e-6f && MachineForward().sqrMagnitude > 1e-6f;
+    }
+
+    // 機械の向きと方向 dir の差 (deg)。ShimAllowReverse なら後ろ向きとの差も考え、小さい方 (0〜90)
+    float HeadingError(Vector3 dir)
+    {
+        float errDeg = Vector3.Angle(MachineForward(), dir);
+        if (ShimAllowReverse && errDeg > 90f) errDeg = 180f - errDeg;
+        return errDeg;
+    }
+
+    // 機械の前方向 (水平、RotationOffsetY を考慮)
+    Vector3 MachineForward()
+    {
+        Vector3 fwd = MachinePoseSubscriber.MapMachineRotation * Quaternion.Euler(0f, -RotationOffsetY, 0f) * Vector3.forward;
+        fwd.y = 0f;
+        return fwd;
     }
 
     // ---------------------------
@@ -625,7 +784,8 @@ public class PreviewForCruise : MonoBehaviour
     void UpdateStartDelayLearning(float speed, Vector3 currentPos, float now)
     {
         if (!delayLearning) return;
-        if (now - learnRxTime > DelayLearnTimeout)
+        // 旋回にかかった時間は打ち切りまでの時間に含めない
+        if (!RotatingBeforeStart && now - learnRxTime - learnRotDuration > DelayLearnTimeout)
         {
             FinishPartialLearning();
             delayLearning = false;
@@ -642,6 +802,9 @@ public class PreviewForCruise : MonoBehaviour
             }
             return;
         }
+        // 発進前の旋回中は、旋回による位置の動きを発進と取り違えないよう基準位置を更新し続ける
+        if (RotatingBeforeStart) { stopPos = currentPos; learnT1 = learnT2 = -1f; return; }
+
         float moved = HorizontalDistance(currentPos, stopPos);
         float elapsed = now - learnRxTime;
         // 停止中の位置の揺れで基準がずれないよう、まだ遅い間は停止位置を更新
@@ -680,7 +843,7 @@ public class PreviewForCruise : MonoBehaviour
 
         if (LearnAccelTimeConstant) AccelTimeConstant = AddObservation(observedTaus, bestTau);
         if (LearnStartCruiseSpeed) StartCruiseSpeed = AddObservation(observedStartCruise, bestVc);
-        AddDelayObservation(t1 - TimeToTravel(StartDetectDistance, bestTau, bestVc));
+        AddDelayObservation(t1 - learnRotDuration - TimeToTravel(StartDetectDistance, bestTau, bestVc));
     }
 
     // 3 m に届く前に打ち切られた: 得られた点の分だけ、現在のモデルで学習
@@ -689,7 +852,7 @@ public class PreviewForCruise : MonoBehaviour
         if (learnT2 >= 0f && LearnAccelTimeConstant)
             AccelTimeConstant = AddObservation(observedTaus, SolveTau(learnT2 - learnT1));
         if (learnT1 >= 0f)
-            AddDelayObservation(learnT1 - TimeToTravel(StartDetectDistance, AccelTimeConstant, StartCruiseSpeed));
+            AddDelayObservation(learnT1 - learnRotDuration - TimeToTravel(StartDetectDistance, AccelTimeConstant, StartCruiseSpeed));
     }
 
     void AddDelayObservation(float observed)
