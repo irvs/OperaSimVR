@@ -681,8 +681,11 @@ public class PreviewForCruise : MonoBehaviour
             rotStartFwd = rotRxFwd;
         }
 
-        // 向きをほとんど変えずに動き出した (後退で経路をたどった等): 旋回の仮定をやめる
-        if (HorizontalDistance(currentPos, rotRxPos) > 0.5f && yawChange < 10f)
+        // 向きをほとんど変えずに動き出した、または車体の前後方向に 0.4 m 以上動いた
+        // (後退やカーブしながらの走行で経路をたどった等): 旋回の仮定をやめる
+        Vector3 moved = currentPos - rotRxPos; moved.y = 0f;
+        float alongBody = Mathf.Abs(Vector3.Dot(moved, fwd.normalized));
+        if ((moved.magnitude > 0.5f && yawChange < 10f) || alongBody > 0.4f)
         {
             RotatingBeforeStart = false;
             predictedStartTime = Mathf.Min(predictedStartTime, now);
