@@ -68,8 +68,17 @@ public class PreviewForCruise : MonoBehaviour
     public bool LearnStartCruiseSpeed = true;
     [Tooltip("この速度 (m/s) 未満なら停止中とみなす")]
     public float StoppedSpeed = 0.1f;
-    [Tooltip("StartDelay からこの時間 (s) が過ぎても動かなければ、発進予測を取り消す")]
+    [Tooltip("発進前の旋回で、StartDelay にこの時間 (s) + 2 s を足しても旋回が始まらなければ、旋回の仮定をやめる")]
     public float StartCancelTime = 1.5f;
+    [Tooltip("予測した発進時刻からこの時間 (s) が過ぎても動かなければ、発進予測を取り消す")]
+    public float StartGiveUpTime = 5f;
+    [Tooltip("経路を受信したとき実機が StoppedSpeed 以上で動いていれば、停止からの発進ではなく走行中の計画し直しとみなす。" +
+             "発進遅れを置かずに今の速度から StartCruiseSpeed まで加速すると予測し、発進遅れの学習にも使わない")]
+    public bool TreatMovingReceiveAsReplan = true;
+    [Tooltip("発進の加速モデルを、受信後に実機が実際に進んだ距離に合わせる。予定より発進が遅れたとき、予測が先に行きすぎないようにする")]
+    public bool AlignStartToProgress = true;
+    [Tooltip("確認用: 走行中の計画し直しとして予測しているか")]
+    public bool ReplanWhileMoving;
     [Tooltip("確認用: 発進予測中か")]
     public bool StartPredicting;
 
@@ -192,6 +201,7 @@ public class PreviewForCruise : MonoBehaviour
     Vector3 lastPose;
     bool hasLastPose = false;
     float arcLength = 0f;
+    float startArcBase = 0f;   // 発進予測の基準にする走行距離 (受信時、または旋回の終わり)
     float smoothedDistance = 0f;     // ならした予測距離 (SmoothBetweenPoseUpdates 用)
     int lastPoseReceiveCount = -1;   // 最後に取り込んだ PoseSubscriber.PoseReceiveCount
     float lastSampleUnityTime = -1f; // 最後に姿勢を取り込んだ Time.time (停止判定用)
@@ -606,6 +616,9 @@ public class PreviewForCruise : MonoBehaviour
             {
                 StartPredicting = true;
                 predictedStartTime = PathSub.LastReceivedTime + StartDelay;
+                startArcBase = arcLength;
+                // まだ動いている間の受信は、走行中の計画し直しとみなす
+                ReplanWhileMoving = TreatMovingReceiveAsReplan && speed >= StoppedSpeed;
 
                 // 発進遅れの学習を開始
                 delayLearning = true;
@@ -626,14 +639,27 @@ public class PreviewForCruise : MonoBehaviour
                         rotRxPos = currentPos;
                         rotRxFwd = MachineForward();
                         rotPathDir = pathDir;
+                        ReplanWhileMoving = false;   // 旋回してから発進する
                     }
+                }
+
+                // 計画し直しは停止からの発進ではないので、発進遅れの予測・学習に使わない
+                if (ReplanWhileMoving)
+                {
+                    predictedStartTime = PathSub.LastReceivedTime;
+                    delayLearning = false;
                 }
             }
         }
 
         if (!StartPredicting) return measuredDistance;
 
-        if (RotatingBeforeStart) UpdateRotationBeforeStart(now, currentPos);
+        if (RotatingBeforeStart)
+        {
+            UpdateRotationBeforeStart(now, currentPos);
+            // 旋回が終わったら、そこからの走行距離で進み具合を見る (旋回中の位置の動きは数えない)
+            if (!RotatingBeforeStart) startArcBase = arcLength;
+        }
 
         // 巡航速度近くまで加速したら、実測速度による予測に戻す (旋回中の見かけの速度では戻さない)
         if (!RotatingBeforeStart && speed >= 0.8f * StartCruiseSpeed)
@@ -642,15 +668,33 @@ public class PreviewForCruise : MonoBehaviour
             return measuredDistance;
         }
         // 予定時刻を過ぎても動き出さなければ取り消す
-        if (now > predictedStartTime + StartCancelTime && speed < StoppedSpeed)
+        if (now > predictedStartTime + StartGiveUpTime && speed < StoppedSpeed)
         {
             StartPredicting = false;
             return measuredDistance;
         }
 
-        float a = Mathf.Max(0f, now - predictedStartTime);
-        float b = Mathf.Max(0f, now + PredictTime - predictedStartTime);
-        float modelDistance = AccelDistance(b) - AccelDistance(a);
+        float modelDistance;
+        if (ReplanWhileMoving && !RotatingBeforeStart)
+        {
+            // 走行中の計画し直し: 発進遅れなしで、今の速度から StartCruiseSpeed まで加速する
+            float tau = Mathf.Max(0.01f, AccelTimeConstant);
+            float v0 = Mathf.Clamp(speed, 0f, StartCruiseSpeed);
+            modelDistance = StartCruiseSpeed * PredictTime - (StartCruiseSpeed - v0) * tau * (1f - Mathf.Exp(-PredictTime / tau));
+        }
+        else
+        {
+            // 発進からの経過時間。予定より発進が遅れていれば、実際に進んだ距離に見合う経過時間に合わせる
+            float elapsed = now - predictedStartTime;
+            if (AlignStartToProgress && elapsed > 0f && !RotatingBeforeStart)
+            {
+                float progress = Mathf.Max(0f, arcLength - startArcBase);
+                elapsed = Mathf.Min(elapsed, TimeToTravel(progress, AccelTimeConstant, StartCruiseSpeed));
+            }
+            float a = Mathf.Max(0f, elapsed);
+            float b = Mathf.Max(0f, elapsed + PredictTime);
+            modelDistance = AccelDistance(b) - AccelDistance(a);
+        }
         // 旋回中は旋回軸と位置の基準点がずれていると位置が動いて速度が出るが、前には進んでいないので実測速度は使わない
         if (RotatingBeforeStart) return modelDistance;
         return Mathf.Max(measuredDistance, modelDistance);

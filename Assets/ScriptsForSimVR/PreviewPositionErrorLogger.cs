@@ -26,6 +26,7 @@ using UnityEngine;
 ///   heading_err           : 経路の向きと機械の向きの差 (deg)。発進予測の開始時と発進前の旋回中に更新される
 ///   rotating_before_start : 発進前のその場旋回を待っていれば 1
 ///   rotate_speed          : PreviewForCruise が学習したその場旋回の角速度 (deg/s)
+///   replan_while_moving   : 走行中に受信した経路 (計画し直し) として予測していれば 1
 /// </summary>
 public class PreviewPositionErrorLogger : MonoBehaviour
 {
@@ -165,7 +166,8 @@ public class PreviewPositionErrorLogger : MonoBehaviour
             preview.UsingPoseStamp ? "1" : "0",
             F(preview.StartHeadingError),
             preview.RotatingBeforeStart ? "1" : "0",
-            F(preview.RotateSpeed)));
+            F(preview.RotateSpeed),
+            preview.ReplanWhileMoving ? "1" : "0"));
 
         if (++linesSinceFlush >= 30)
         {
@@ -255,7 +257,7 @@ public class PreviewPositionErrorLogger : MonoBehaviour
                          "predict_err_xz,predict_err_3d," +
                          "predict_err_lon,predict_err_lat,predict_err_lon_travel," +
                          "predict_time,path_valid,reversing," +
-                         "path_age,start_predicting,estimated_speed,start_delay,cruise_speed,accel_tau,start_cruise_speed,pose_stamp,using_pose_stamp,heading_err,rotating_before_start,rotate_speed");
+                         "path_age,start_predicting,estimated_speed,start_delay,cruise_speed,accel_tau,start_cruise_speed,pose_stamp,using_pose_stamp,heading_err,rotating_before_start,rotate_speed,replan_while_moving");
         linesSinceFlush = 0;
         sampleTimer = 0f;
         Debug.Log("[PreviewPositionErrorLogger] 記録開始: " + CurrentFilePath);
