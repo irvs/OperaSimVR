@@ -23,6 +23,12 @@ public class PreviewForCruise : MonoBehaviour
     public bool UsePoseStamp = true;
     [Tooltip("速度推定に header.stamp を使っているか (確認用)")]
     public bool UsingPoseStamp = false;
+    [Tooltip("実機の姿勢が届くまでの間も推定速度でプレビューを進め、階段状の動きをなくす")]
+    public bool SmoothBetweenPoseUpdates = true;
+    [Tooltip("姿勢が届かないとき、推定速度で先に進める時間の上限 (s)")]
+    public float MaxExtrapolationTime = 0.5f;
+    [Tooltip("予測距離 (推定速度 × PredictTime) をならす時定数 (s)。姿勢が届くたびの予測距離の段差をなくす。0 でならさない")]
+    public float DistanceSmoothTime = 0.1f;
     [Tooltip("実機の経路からの横ずれを予測位置に引き継ぐ割合 (0 で補正なし)")]
     [Range(0f, 1f)] public float LateralOffsetGain = 0.5f;
     [Tooltip("横ずれ補正の最大量 (m)")]
@@ -167,6 +173,7 @@ public class PreviewForCruise : MonoBehaviour
     Vector3 lastPose;
     bool hasLastPose = false;
     float arcLength = 0f;
+    float smoothedDistance = 0f;     // ならした予測距離 (SmoothBetweenPoseUpdates 用)
     int lastPoseReceiveCount = -1;   // 最後に取り込んだ PoseSubscriber.PoseReceiveCount
     float lastSampleUnityTime = -1f; // 最後に姿勢を取り込んだ Time.time (停止判定用)
 
@@ -280,7 +287,27 @@ public class PreviewForCruise : MonoBehaviour
         float speed = UseImprovedPrediction ? CalcEventSpeed(currentPos) : CalcSmoothedSpeed();
         EstimatedSpeed = speed;
         float predictedDistance = speed * PredictTime;
-        if (UseImprovedPrediction) predictedDistance = ApplyStartPrediction(speed, predictedDistance, currentPos);
+        if (UseImprovedPrediction)
+        {
+            predictedDistance = ApplyStartPrediction(speed, predictedDistance, currentPos);
+            if (SmoothBetweenPoseUpdates)
+            {
+                // 予測距離は姿勢が届くたびに段差がつくので、短い時定数でならす
+                smoothedDistance = (DistanceSmoothTime > 0f)
+                    ? Mathf.Lerp(smoothedDistance, predictedDistance, 1f - Mathf.Exp(-Time.deltaTime / DistanceSmoothTime))
+                    : predictedDistance;
+                // 実機の位置は次の姿勢が届くまで止まったままなので、最後に届いてからの経過時間分を推定速度で先に進める。
+                // 次の姿勢が届くと基準位置が同じだけ進み、この分は 0 に戻るので、プレビューは連続的に動く
+                float sincePose = (MachinePoseSubscriber.LastPoseReceivedTime >= 0f)
+                    ? Mathf.Clamp(Time.time - MachinePoseSubscriber.LastPoseReceivedTime, 0f, MaxExtrapolationTime)
+                    : 0f;
+                predictedDistance = smoothedDistance + speed * sincePose;
+            }
+            else
+            {
+                smoothedDistance = predictedDistance;
+            }
+        }
         if (FollowMachineTravelDirection) UpdateReversing(speed);
 
         int previewIndex;
