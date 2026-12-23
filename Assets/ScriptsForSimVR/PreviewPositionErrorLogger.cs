@@ -31,6 +31,7 @@ using UnityEngine;
 ///   using_cmd_vel         : 速度指令から予測していれば 1 (0 なら位置だけによる予測)
 ///   cmd_dead_time         : 指令から実機が反応するまでのむだ時間 (s, 学習値)
 ///   cmd_tau               : 指令に対する速度の応答の時定数 (s, 学習値)
+///   cmd_start_ramp        : 発進時に指令が 0 から上がる速さ (m/s², 学習値)
 /// </summary>
 public class PreviewPositionErrorLogger : MonoBehaviour
 {
@@ -175,7 +176,8 @@ public class PreviewPositionErrorLogger : MonoBehaviour
             F(preview.CmdLinear),
             preview.UsingCmdVel ? "1" : "0",
             F(preview.CmdDeadTime),
-            F(preview.CmdTimeConstant)));
+            F(preview.CmdTimeConstant),
+            F(preview.CmdStartRamp)));
 
         if (++linesSinceFlush >= 30)
         {
@@ -265,7 +267,7 @@ public class PreviewPositionErrorLogger : MonoBehaviour
                          "predict_err_xz,predict_err_3d," +
                          "predict_err_lon,predict_err_lat,predict_err_lon_travel," +
                          "predict_time,path_valid,reversing," +
-                         "path_age,start_predicting,estimated_speed,start_delay,cruise_speed,accel_tau,start_cruise_speed,pose_stamp,using_pose_stamp,heading_err,rotating_before_start,rotate_speed,replan_while_moving,cmd_linear,using_cmd_vel,cmd_dead_time,cmd_tau");
+                         "path_age,start_predicting,estimated_speed,start_delay,cruise_speed,accel_tau,start_cruise_speed,pose_stamp,using_pose_stamp,heading_err,rotating_before_start,rotate_speed,replan_while_moving,cmd_linear,using_cmd_vel,cmd_dead_time,cmd_tau,cmd_start_ramp");
         linesSinceFlush = 0;
         sampleTimer = 0f;
         Debug.Log("[PreviewPositionErrorLogger] 記録開始: " + CurrentFilePath);

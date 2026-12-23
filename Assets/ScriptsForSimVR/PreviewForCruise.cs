@@ -120,6 +120,11 @@ public class PreviewForCruise : MonoBehaviour
     public bool ExtrapolateCmdRamp = true;
     [Tooltip("指令の変化率を求める時間 (s)")]
     public float CmdSlopeWindow = 1.0f;
+    [Tooltip("発進時に指令が 0 から上がる速さ (m/s²)。指令が上がっている途中は、直近の変化率とこの値の大きい方で延長する" +
+             "（出始めの直後は直近の変化率に指令 0 の時間が含まれ、小さく出るため）。LearnCmdStartRamp が true なら実測から更新される")]
+    public float CmdStartRamp = 0.4f;
+    [Tooltip("発進時に指令が上がる速さを、毎回の発進から学習する")]
+    public bool LearnCmdStartRamp = true;
     [Tooltip("確認用: 速度指令で予測しているか")]
     public bool UsingCmdVel;
     [Tooltip("確認用: 最後に受信した前後方向の速度指令 (m/s, 後退は負)")]
@@ -645,6 +650,9 @@ public class PreviewForCruise : MonoBehaviour
     float cmdModelSpeed = 0f;            // 指令から求めた現在の実機の速度 (m/s)
     bool cmdWasUsed = false;
     float cmdFitSampleTimer = 0f, cmdFitTimer = 0f;
+    readonly List<float> observedCmdStartRamps = new List<float>();
+    bool cmdRampArmed = false;         // 指令が 0 の状態を見た (次に上がり始めたら測る)
+    float cmdRampStartTime = -1f;      // 指令が 0 から上がり始めた時刻
 
     // 毎フレーム呼ぶ。速度指令で予測できるときは true
     bool UpdateCmdVel(float speed)
@@ -655,6 +663,9 @@ public class PreviewForCruise : MonoBehaviour
         {
             lastCmdReceiveCount = CmdVelSub.ReceiveCount;
             cmdHistory.Add((now, Mathf.Min(Mathf.Abs(CmdVelSub.LinearX), MaxCruiseSpeed)));
+            // 指令が途切れていた (待機中に Nav2 が指令を出さない場合) 後も、0 から上がり始めたとみなす
+            if (cmdHistory.Count >= 2 && now - cmdHistory[cmdHistory.Count - 2].time > CmdVelTimeout) { cmdRampArmed = true; cmdRampStartTime = -1f; }
+            if (LearnCmdStartRamp) UpdateCmdStartRampLearning(now, Mathf.Abs(CmdVelSub.LinearX));
             if (Mathf.Abs(CmdVelSub.LinearX) > CmdActiveThreshold || Mathf.Abs(CmdVelSub.AngularZ) > CmdActiveThreshold)
                 lastCmdActiveTime = now;
         }
@@ -702,6 +713,29 @@ public class PreviewForCruise : MonoBehaviour
         return controllerActive;
     }
 
+    // 発進時に指令が 0 から上がる速さを測る: 0 でなくなった時刻から、目標の値 (0.6 m/s と巡航速度の 7 割の小さい方) に届くまで
+    void UpdateCmdStartRampLearning(float now, float cmd)
+    {
+        if (cmd <= CmdActiveThreshold)
+        {
+            cmdRampArmed = true;
+            cmdRampStartTime = -1f;
+            return;
+        }
+        if (!cmdRampArmed) return;
+        if (cmdRampStartTime < 0f) { cmdRampStartTime = now; return; }
+        float elapsed = now - cmdRampStartTime;
+        if (elapsed > 5f) { cmdRampArmed = false; cmdRampStartTime = -1f; return; }   // ゆっくりすぎる・止まった: 測らない
+        float target = Mathf.Min(0.6f, 0.7f * CruiseSpeed);
+        if (cmd >= target && elapsed > 0.05f)
+        {
+            float rate = cmd / elapsed;
+            if (rate > 0.05f && rate < 5f) CmdStartRamp = AddObservation(observedCmdStartRamps, rate);
+            cmdRampArmed = false;
+            cmdRampStartTime = -1f;
+        }
+    }
+
     // 時刻 t の指令 (前後方向の速さ m/s)。t が最新の受信より後なら最新の指令
     float CmdAt(float t)
     {
@@ -721,6 +755,8 @@ public class PreviewForCruise : MonoBehaviour
         float window = Mathf.Max(0.1f, CmdSlopeWindow);
         float slope = ExtrapolateCmdRamp ? (cmdNow - CmdAt(now - window)) / window : 0f;
         float cap = Mathf.Min(Mathf.Max(CruiseSpeed, cmdNow), MaxCruiseSpeed);
+        // 指令が上がっている途中 (巡航速度の 9 割未満) は、学習した発進時の上がる速さより遅くは見積もらない
+        if (slope > 0f && cmdNow < 0.9f * cap) slope = Mathf.Max(slope, CmdStartRamp);
         float v = cmdModelSpeed, dist = 0f;
         for (float t = 0f; t < PredictTime - 1e-4f; t += step)
         {
