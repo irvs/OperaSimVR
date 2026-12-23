@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+﻿﻿using System.Collections.Generic;
 using UnityEngine;
 using System;///for evaluate///
 
@@ -6,6 +6,7 @@ public class PrevForBackhoe : MonoBehaviour
 {
     FieldMainManager FieldManager;
     PathJointSubscriber JointPathPlanSubscriber;
+    JointSubscriber MachineJoints;
     private List<(List<double> joints, double time)> PlanPosition = new List<(List<double>, double)>();
     public List<(DateTime time, float[] angles)> PlanJointAngle;///for evaluate///
 
@@ -28,6 +29,70 @@ public class PrevForBackhoe : MonoBehaviour
 
     private double playbackStartTime = -1;
 
+    [Header("物理挙動を考慮した予測 (false で従来方式)")]
+    [Tooltip("実機の関節角から計画上の進み具合を推定し、発進遅れ・加減速・関節の速度上限・計画からのずれを考慮して LeadTime 秒後の姿勢を予測する。" +
+             "false なら従来どおり、受信からの経過時間 + LeadTime の計画点を表示する")]
+    public bool UsePhysicsPrediction = true;
+    [Tooltip("確認用: 物理挙動を考慮した予測で表示しているか (実機の関節角を受信できないときは従来方式)")]
+    public bool UsingPhysicsPrediction;
+    [Tooltip("この時間 (s) 実機の関節角が届かなければ受信できていないとみなし、従来方式に戻る")]
+    public float JointTimeout = 1.0f;
+    [Tooltip("関節角が届かないとき、推定で先に進める時間の上限 (s)")]
+    public float MaxExtrapolationTime = 0.5f;
+
+    [Header("計画上の進み具合 (実機が計画のどこまで進んだか)")]
+    [Tooltip("実機の関節角に最も近い計画点を探す範囲: 前回の推定から戻る側 (s, 計画の時刻)")]
+    public float ProgressSearchBack = 0.5f;
+    [Tooltip("同じく進む側 (s, 計画の時刻)")]
+    public float ProgressSearchAhead = 3.0f;
+    [Tooltip("推定の連続性の重み (rad / s)。計画の関節角がほとんど変わらない区間で推定が飛ばないよう、予想どおりの進み具合を優先する")]
+    public float ProgressPriorWeight = 0.01f;
+    [Tooltip("進み具合の速さ (計画の時刻 / 実時間) を求める窓 (s)")]
+    public float ProgressRateWindow = 1.0f;
+    [Tooltip("実機が計画をたどる速さ (計画の時刻 / 実時間)。1 で計画どおり。LearnProgressRate が true なら実測から更新される")]
+    public float ProgressRate = 0.7f;
+    [Tooltip("計画をたどる速さを、動いている間の実測から学習する")]
+    public bool LearnProgressRate = true;
+    [Tooltip("計画をたどる速さの学習の時定数 (s)")]
+    public float ProgressRateLearnTimeConstant = 10f;
+    [Tooltip("計画をたどる速さの下限・上限")]
+    public float MinProgressRate = 0.2f;
+    public float MaxProgressRate = 1.5f;
+    [Tooltip("計画をたどる速さが今の値から ProgressRate に移るまでの時定数 (s)。油圧の立ち上がり・止まるまでの遅れ")]
+    public float RateTimeConstant = 0.5f;
+
+    [Header("発進遅れ (計画受信 = 動き出しの合図とみなす)")]
+    [Tooltip("計画を受信してから実機が動き出すまでの遅れ (s)。LearnStartDelay が true なら実測から更新される")]
+    public float StartDelay = 0.3f;
+    [Tooltip("発進遅れを、毎回の受信から学習する")]
+    public bool LearnStartDelay = true;
+    [Tooltip("いずれかの関節が受信時からこの角度 (deg) 動いたら、動き出したとみなす")]
+    public float StartMoveThresholdDeg = 1.0f;
+    [Tooltip("受信時に関節がこの速さ (deg/s) 以上で動いていれば、動作中の計画し直しとみなして発進遅れを置かない")]
+    public float MovingJointSpeedDeg = 3.0f;
+
+    [Header("関節の速度上限 (油圧の流量による制限) [swing, boom, arm, bucket]")]
+    [Tooltip("各関節の最大角速度 (deg/s)。計画がこれより速い動きを求める区間では、実機は計画より遅れるとみなす。LearnMaxJointSpeed が true なら実測から更新される")]
+    public float[] MaxJointSpeedDeg = { 35f, 30f, 35f, 75f };
+    [Tooltip("各関節の最大角速度を、計画ごとの実測の最大値から学習する")]
+    public bool LearnMaxJointSpeed = true;
+
+    [Header("計画からのずれ")]
+    [Tooltip("実機の関節角と計画とのずれを、予測にも引き継ぐ割合 (0 で引き継がない)")]
+    [Range(0f, 1f)] public float DeviationGain = 1.0f;
+    [Tooltip("引き継いだずれが小さくなる時定数 (s)。実機は計画に追い付こうとするので、先ほど小さくする")]
+    public float DeviationRecoverTime = 2.0f;
+
+    [Header("確認用 (物理挙動を考慮した予測)")]
+    [Tooltip("実機が今いる計画上の時刻 (s)")]
+    public float EstimatedProgress;
+    [Tooltip("実測した、計画をたどる速さ")]
+    public float MeasuredProgressRate;
+    [Tooltip("今回の計画で実機が動き出したか")]
+    public bool Started;
+    [Tooltip("予測の間に、速度上限で計画より遅れるとみなした関節 (-1: なし, 0: swing, 1: boom, 2: arm, 3: bucket)")]
+    public int LimitingJoint = -1;
+
     [Header("評価用 (読み取り専用)")]
     [Tooltip("プレビューに関節角を適用したことがあるか")]
     public bool HasPreviewJoints;
@@ -36,9 +101,35 @@ public class PrevForBackhoe : MonoBehaviour
     [Tooltip("現在表示している計画点の time_from_start (s)")]
     public double PreviewPlanTime;
 
-    // 再生経過時間に対して何秒先の計画点を表示しているか
+    // 再生経過時間に対して何秒先の計画点を表示しているか (物理挙動を考慮した予測でも、この時間だけ先を予測する)
     public double LeadTime => PreviewTime - 1.0;
 
+    // ---------------------------
+    // 物理挙動を考慮した予測の内部状態
+    // ---------------------------
+    const int NJ = 4;
+    double planRxTime = -1;          // 計画を受信した時刻
+    double lastJointSampleTime = -1; // 最後に取り込んだ実機の関節角の時刻
+    double progressSampleTime = -1;  // EstimatedProgress を求めた関節角の時刻
+    bool fullSearch;
+    double lastLearnTime = -1;       // 前回学習した関節角の時刻                 // 次の進み具合の推定は計画全体から探す (途中から使い始めたとき)
+    readonly double[] machineQ = new double[NJ];  // 最後に取り込んだ実機の関節角 (rad)
+    readonly double[] deviation = new double[NJ]; // 実機 − 計画 (rad)
+    readonly List<(double time, float s)> progressHistory = new List<(double, float)>();
+    readonly List<(double time, double[] q)> jointHistory = new List<(double, double[])>();
+    readonly double[] tmpA = new double[NJ], tmpB = new double[NJ], tmpC = new double[NJ];
+
+    // 発進遅れの学習用
+    bool startArmed;                  // 受信時に止まっていた (動き出しの時刻を測る)
+    readonly double[] rxQ = new double[NJ];
+    readonly List<float> observedStartDelays = new List<float>();
+
+    // 速度上限の学習用 (計画ごと)
+    readonly float[] observedPeakSpeed = new float[NJ];   // 実測の最大角速度 (deg/s)
+    readonly float[] demandedPeakSpeed = new float[NJ];   // 計画が ProgressRate で求める最大角速度 (deg/s)
+    bool peakValid;
+    readonly List<float>[] observedMaxSpeeds = { new List<float>(), new List<float>(), new List<float>(), new List<float>() };
+    const int LearnHistorySize = 9;   // 直近この回数の観測の中央値を使う
 
     void Start()
     {
@@ -50,9 +141,11 @@ public class PrevForBackhoe : MonoBehaviour
 
         var selector = GameObject.Find("FieldManager");
         JointPathPlanSubscriber = SubscriberObject.GetComponent<PathJointSubscriber>();
-        FieldManager = selector.GetComponent<FieldMainManager>();   
+        MachineJoints = SubscriberObject.GetComponent<JointSubscriber>();
+        FieldManager = selector.GetComponent<FieldMainManager>();
 
         PlanJointAngle = new List<(DateTime, float[])>();
+        if (MaxJointSpeedDeg == null || MaxJointSpeedDeg.Length < NJ) MaxJointSpeedDeg = new float[] { 35f, 30f, 35f, 75f };
     }
 
     void Update()
@@ -63,14 +156,23 @@ public class PrevForBackhoe : MonoBehaviour
             return;
 
         // 受信開始: time=0 で軌道リセット
+        bool newPlan = false;
         if (JointPathPlanSubscriber.Obtained == true)
         {
             JointPathPlanSubscriber.Obtained = false;
             playbackStartTime = Time.timeAsDouble;
+            newPlan = true;
         }
 
         if (playbackStartTime < 0)
             playbackStartTime = Time.timeAsDouble;
+
+        if (UsePhysicsPrediction && PlanPosition[0].joints.Count >= NJ && UpdatePhysics(newPlan))
+        {
+            UsingPhysicsPrediction = true;
+            return;
+        }
+        UsingPhysicsPrediction = false;
 
         // 現在の経過時間
         double elapsed = Time.timeAsDouble - playbackStartTime;
@@ -93,7 +195,7 @@ public class PrevForBackhoe : MonoBehaviour
         HasPreviewJoints = true;
     }
 
-    void ApplyJointAngles(List<double> joints)
+    void ApplyJointAngles(IList<double> joints)
     {
         // ラジアン→度に変換
         float swingDeg = -(float)(joints[0] * Mathf.Rad2Deg - OffsetSwing);
@@ -117,5 +219,341 @@ public class PrevForBackhoe : MonoBehaviour
                 return i;
         }
         return PlanPosition.Count - 1;  // 最後のフレーム
+    }
+
+    // ===========================================================================
+    // 物理挙動を考慮した予測
+    //  1. 実機の関節角が届くたびに、それに最も近い計画上の時刻 s (進み具合) を探す。
+    //     前回の推定の近くだけを探し、計画の関節角がほとんど変わらない区間では予想どおりの進み具合を優先する
+    //  2. s の時間変化から、実機が計画をたどる速さ (計画の時刻 / 実時間) を測る。
+    //     油圧ショベルは計画より遅れ、計画よりゆっくりたどることが多い (実測で約 0.65〜0.85 倍)
+    //  3. 関節角を受け取った時刻から「今 + LeadTime」まで、s を次のモデルで進める
+    //       ・計画を受信してから StartDelay の間は動かない (動作中の計画し直しは遅れなし)
+    //       ・たどる速さは、今の値から時定数 RateTimeConstant で ProgressRate に近づく (加減速の遅れ)
+    //       ・どの関節も MaxJointSpeedDeg を超えないよう、たどる速さを抑える (油圧の流量による速度上限)
+    //  4. 予測姿勢 = 計画(s) + (実機 − 計画) のずれを時定数 DeviationRecoverTime で小さくしたもの
+    //  発進遅れ・たどる速さ・速度上限は実測から学習する。実機の関節角を受信できないときは false (従来方式に戻る)
+    // ===========================================================================
+    bool UpdatePhysics(bool newPlan)
+    {
+        if (MachineJoints == null || MachineJoints.JointPositions == null || MachineJoints.JointPositions.Count < NJ) { planRxTime = -1; return false; }
+        double now = Time.timeAsDouble;
+        double sampleTime = MachineJoints.LastReceivedTime;
+        if (sampleTime < 0 || now - sampleTime > JointTimeout)
+        {
+            planRxTime = -1;   // 再開したら、計画全体から進み具合を探し直す
+            return false;
+        }
+
+        bool newSample = sampleTime != lastJointSampleTime;
+        if (newSample)
+        {
+            lastJointSampleTime = sampleTime;
+            for (int j = 0; j < NJ; j++) machineQ[j] = MachineJoints.JointPositions[j];
+            var q = new double[NJ];
+            Array.Copy(machineQ, q, NJ);
+            jointHistory.Add((sampleTime, q));
+            while (jointHistory.Count > 2 && jointHistory[1].time < sampleTime - 1.0) jointHistory.RemoveAt(0);
+        }
+
+        if (newPlan || planRxTime < 0) OnNewPlan(now, newPlan);
+
+        if (newSample || progressSampleTime < 0)
+        {
+            UpdateProgress(sampleTime);
+            UpdateLearning(sampleTime);
+        }
+
+        // ---------------------------
+        // 関節角を受け取った時刻から 今 + LeadTime まで、進み具合を進める
+        // ---------------------------
+        float planEnd = (float)PlanPosition[PlanPosition.Count - 1].time;
+        double tEnd = Math.Min(now, progressSampleTime + MaxExtrapolationTime) + LeadTime;
+        double t = progressSampleTime;
+        float s = EstimatedProgress;
+        float r = Started ? Mathf.Clamp(MeasuredProgressRate, 0f, MaxProgressRate) : 0f;
+        double startTime = Started ? double.NegativeInfinity : Math.Max(planRxTime + StartDelay, progressSampleTime);
+        float tau = Mathf.Max(0.05f, RateTimeConstant);
+        const float step = 0.05f;
+        LimitingJoint = -1;
+        while (t < tEnd - 1e-6 && s < planEnd)
+        {
+            float h = (float)Math.Min(step, tEnd - t);
+            float target = (t >= startTime) ? ProgressRate : 0f;
+            r += (target - r) * (1f - Mathf.Exp(-h / tau));
+            float rEff = Mathf.Min(r, RateLimitAt(s, out int lim));
+            if (rEff < r - 1e-4f) LimitingJoint = lim;
+            s = Mathf.Min(planEnd, s + Mathf.Max(0f, rEff) * h);
+            t += h;
+        }
+
+        // ---------------------------
+        // 予測姿勢 = 計画(s) + 小さくしていく実機と計画のずれ
+        // ---------------------------
+        PlanAt(s, tmpA);
+        float decay = DeviationGain * (DeviationRecoverTime > 0f
+            ? Mathf.Exp(-(float)(tEnd - progressSampleTime) / DeviationRecoverTime)
+            : 0f);
+        var predicted = new double[NJ];
+        for (int j = 0; j < NJ; j++) predicted[j] = tmpA[j] + deviation[j] * decay;
+
+        ApplyJointAngles(predicted);
+        for (int j = 0; j < NJ; j++) PreviewJoints[j] = predicted[j];
+        PreviewPlanTime = s;
+        HasPreviewJoints = true;
+        return true;
+    }
+
+    // 新しい計画を受信した (または物理挙動の予測を使い始めた)
+    void OnNewPlan(double now, bool received)
+    {
+        if (received) FinishSpeedLearning();
+
+        planRxTime = received ? now : playbackStartTime;
+        progressHistory.Clear();
+        EstimatedProgress = 0f;
+        progressSampleTime = -1;
+        fullSearch = !received;
+
+        // 受信時に関節が動いていれば動作中の計画し直し: 発進遅れを置かず、今のたどる速さから続ける
+        float jointSpeed = MaxJointSpeedNow();
+        Started = !received || jointSpeed >= MovingJointSpeedDeg;
+        if (!Started) MeasuredProgressRate = 0f;
+        startArmed = received && !Started;
+        Array.Copy(machineQ, rxQ, NJ);
+
+        // 速度上限の学習: この計画が ProgressRate で求める最大角速度
+        peakValid = received;
+        for (int j = 0; j < NJ; j++) { observedPeakSpeed[j] = 0f; demandedPeakSpeed[j] = 0f; }
+        if (received)
+        {
+            for (int i = 0; i + 1 < PlanPosition.Count; i++)
+            {
+                double dt = PlanPosition[i + 1].time - PlanPosition[i].time;
+                if (dt < 1e-3) continue;
+                for (int j = 0; j < NJ; j++)
+                {
+                    double d = JointDelta(j, PlanPosition[i].joints[j], PlanPosition[i + 1].joints[j]);
+                    float v = (float)(Math.Abs(d) / dt * Mathf.Rad2Deg) * ProgressRate;
+                    if (v > demandedPeakSpeed[j]) demandedPeakSpeed[j] = v;
+                }
+            }
+        }
+    }
+
+    // 実機の関節角に最も近い計画上の時刻を探す
+    void UpdateProgress(double sampleTime)
+    {
+        float planEnd = (float)PlanPosition[PlanPosition.Count - 1].time;
+        float dtSample = progressSampleTime >= 0 ? (float)(sampleTime - progressSampleTime) : 0f;
+        float sPred = Mathf.Min(planEnd, EstimatedProgress + Mathf.Max(0f, MeasuredProgressRate) * dtSample);
+        float lo = Mathf.Max(0f, EstimatedProgress - ProgressSearchBack);
+        float hi = Mathf.Min(planEnd, sPred + ProgressSearchAhead);
+        if (fullSearch)
+        {
+            // 計画の途中から使い始めた: 計画全体から探す (前回の推定がないので連続性は考えない)
+            lo = 0f; hi = planEnd;
+            sPred = Mathf.Clamp((float)(sampleTime - planRxTime) * ProgressRate, 0f, planEnd);
+            fullSearch = false;
+        }
+
+        const float searchStep = 0.02f;
+        float best = EstimatedProgress, bestCost = float.MaxValue;
+        for (float s = lo; ; s += searchStep)
+        {
+            if (s > hi) s = hi;
+            PlanAt(s, tmpA);
+            double d2 = 0;
+            for (int j = 0; j < NJ; j++) { double e = JointDelta(j, tmpA[j], machineQ[j]); d2 += e * e; }
+            float prior = ProgressPriorWeight * (s - sPred);
+            float cost = (float)d2 + prior * prior;
+            if (cost < bestCost) { bestCost = cost; best = s; }
+            if (s >= hi) break;
+        }
+
+        EstimatedProgress = best;
+        progressSampleTime = sampleTime;
+        PlanAt(best, tmpA);
+        for (int j = 0; j < NJ; j++) deviation[j] = JointDelta(j, tmpA[j], machineQ[j]);
+
+        // たどる速さ = 直近 ProgressRateWindow 秒の s の変化 / 時間
+        progressHistory.Add((sampleTime, best));
+        while (progressHistory.Count > 2 && progressHistory[1].time <= sampleTime - ProgressRateWindow) progressHistory.RemoveAt(0);
+        double span = sampleTime - progressHistory[0].time;
+        if (span >= 0.2)
+            MeasuredProgressRate = Mathf.Clamp((float)((best - progressHistory[0].s) / span), 0f, MaxProgressRate);
+    }
+
+    void UpdateLearning(double sampleTime)
+    {
+        float planEnd = (float)PlanPosition[PlanPosition.Count - 1].time;
+        float learnDt = lastLearnTime >= 0 ? Mathf.Clamp((float)(sampleTime - lastLearnTime), 0f, 0.5f) : 0f;
+        lastLearnTime = sampleTime;
+
+        // ---------------------------
+        // 発進遅れ: 受信時の関節角から StartMoveThresholdDeg 動いた時刻から、
+        // モデルでそこまで動くのにかかる時間 (計画上の時刻 / ProgressRate) を引いたもの
+        // ---------------------------
+        if (startArmed)
+        {
+            double elapsed = sampleTime - planRxTime;
+            float moved = 0f;
+            for (int j = 0; j < NJ; j++)
+                moved = Mathf.Max(moved, Mathf.Abs((float)(JointDelta(j, rxQ[j], machineQ[j]) * Mathf.Rad2Deg)));
+            if (moved >= StartMoveThresholdDeg)
+            {
+                startArmed = false;
+                Started = true;
+                float s1 = PlanTimeToDeviate(StartMoveThresholdDeg);
+                float observed = (float)elapsed - s1 / Mathf.Max(0.05f, ProgressRate);
+                // 負の値はモデルが合わなかった回。捨てると中央値が大きい側に偏るので、0 として数える
+                if (LearnStartDelay && observed > -1.5f && observed < 5f)
+                    StartDelay = AddObservation(observedStartDelays, Mathf.Max(0f, observed));
+            }
+            else if (elapsed > 10.0)
+            {
+                startArmed = false;   // 動かなかった: 学習しない
+            }
+        }
+
+        // ---------------------------
+        // 速度上限用: 実測の最大角速度 (0.3 s 間の変化から)
+        // ---------------------------
+        if (peakValid && jointHistory.Count >= 2)
+        {
+            var latest = jointHistory[jointHistory.Count - 1];
+            for (int i = jointHistory.Count - 2; i >= 0; i--)
+            {
+                double span = latest.time - jointHistory[i].time;
+                if (span < 0.3) continue;
+                for (int j = 0; j < NJ; j++)
+                {
+                    float v = Mathf.Abs((float)(JointDelta(j, jointHistory[i].q[j], latest.q[j]) / span * Mathf.Rad2Deg));
+                    if (v > observedPeakSpeed[j]) observedPeakSpeed[j] = v;
+                }
+                break;
+            }
+        }
+
+        // ---------------------------
+        // たどる速さ: 動いている間で、速度上限に当たっておらず、計画の関節角が変わっている区間の実測から学習
+        // ---------------------------
+        if (LearnProgressRate && Started && EstimatedProgress < planEnd - 0.2f && MeasuredProgressRate > 0.05f)
+        {
+            PlanVelocity(EstimatedProgress, tmpB);
+            double norm = 0;
+            for (int j = 0; j < NJ; j++) norm += tmpB[j] * tmpB[j];
+            bool planMoving = Math.Sqrt(norm) > 0.05;   // rad / s (計画の時刻)
+            bool limited = RateLimitAt(EstimatedProgress, out _) < 1.2f * MeasuredProgressRate;
+            if (planMoving && !limited)
+            {
+                float k = 1f - Mathf.Exp(-learnDt / Mathf.Max(0.01f, ProgressRateLearnTimeConstant));
+                ProgressRate = Mathf.Clamp(ProgressRate + k * (MeasuredProgressRate - ProgressRate), MinProgressRate, MaxProgressRate);
+            }
+        }
+    }
+
+    // 1 つの計画が終わった (次を受信した): その計画の実測の最大角速度で速度上限を学習する。
+    // 計画がそれより速い動きを求めていた (= 実機が速度上限に当たっていた) とき、または今の上限を超えていたときだけ使う
+    void FinishSpeedLearning()
+    {
+        if (!LearnMaxJointSpeed || !peakValid) return;
+        for (int j = 0; j < NJ; j++)
+        {
+            float obs = observedPeakSpeed[j];
+            if (obs < 5f) continue;
+            if (demandedPeakSpeed[j] > 1.2f * obs || obs > MaxJointSpeedDeg[j])
+                MaxJointSpeedDeg[j] = AddObservation(observedMaxSpeeds[j], obs);
+        }
+    }
+
+    // 計画上の時刻 s で、どの関節も MaxJointSpeedDeg を超えない、たどる速さの上限
+    float RateLimitAt(float s, out int limitingJoint)
+    {
+        PlanVelocity(s, tmpC);
+        float limit = float.MaxValue;
+        limitingJoint = -1;
+        for (int j = 0; j < NJ; j++)
+        {
+            double v = Math.Abs(tmpC[j]) * Mathf.Rad2Deg;   // deg / s (計画の時刻)
+            if (v < 1e-3 || MaxJointSpeedDeg[j] <= 0f) continue;
+            float l = (float)(MaxJointSpeedDeg[j] / v);
+            if (l < limit) { limit = l; limitingJoint = j; }
+        }
+        return limit;
+    }
+
+    // 計画上の時刻 s での関節角 (rad, 計画の点の間は線形補間)
+    void PlanAt(float s, double[] q)
+    {
+        var plan = PlanPosition;
+        int n = plan.Count;
+        if (s <= plan[0].time || n == 1) { for (int j = 0; j < NJ; j++) q[j] = plan[0].joints[j]; return; }
+        if (s >= plan[n - 1].time) { for (int j = 0; j < NJ; j++) q[j] = plan[n - 1].joints[j]; return; }
+        int lo = 0, hi = n - 1;
+        while (hi - lo > 1)
+        {
+            int mid = (lo + hi) / 2;
+            if (plan[mid].time <= s) lo = mid; else hi = mid;
+        }
+        double dt = plan[hi].time - plan[lo].time;
+        double r = dt > 1e-9 ? (s - plan[lo].time) / dt : 1.0;
+        for (int j = 0; j < NJ; j++)
+            q[j] = plan[lo].joints[j] + JointDelta(j, plan[lo].joints[j], plan[hi].joints[j]) * r;
+    }
+
+    // 計画上の時刻 s での関節の角速度 (rad / s, 計画の時刻あたり)
+    void PlanVelocity(float s, double[] v)
+    {
+        const float h = 0.05f;
+        PlanAt(s - h, tmpA);
+        PlanAt(s + h, v);
+        for (int j = 0; j < NJ; j++) v[j] = JointDelta(j, tmpA[j], v[j]) / (2 * h);
+    }
+
+    // 計画の始点から、いずれかの関節が thresholdDeg 変わる計画上の時刻
+    float PlanTimeToDeviate(float thresholdDeg)
+    {
+        var p0 = PlanPosition[0].joints;
+        for (int i = 1; i < PlanPosition.Count; i++)
+            for (int j = 0; j < NJ; j++)
+                if (Math.Abs(JointDelta(j, p0[j], PlanPosition[i].joints[j])) * Mathf.Rad2Deg >= thresholdDeg)
+                    return (float)PlanPosition[i].time;
+        return 0f;
+    }
+
+    // 直近 1 s の関節角の変化から求めた、各関節の角速度の最大値 (deg/s)
+    float MaxJointSpeedNow()
+    {
+        if (jointHistory.Count < 2) return 0f;
+        var a = jointHistory[0];
+        var b = jointHistory[jointHistory.Count - 1];
+        double span = b.time - a.time;
+        if (span < 0.1) return 0f;
+        float m = 0f;
+        for (int j = 0; j < NJ; j++)
+            m = Mathf.Max(m, Mathf.Abs((float)(JointDelta(j, a.q[j], b.q[j]) / span * Mathf.Rad2Deg)));
+        return m;
+    }
+
+    // b − a (rad)。swing (0) は ±π に折り返す
+    static double JointDelta(int j, double a, double b)
+    {
+        double d = b - a;
+        if (j == 0)
+        {
+            d = Math.IEEERemainder(d, 2 * Math.PI);
+        }
+        return d;
+    }
+
+    static float AddObservation(List<float> history, float value)
+    {
+        history.Add(value);
+        if (history.Count > LearnHistorySize) history.RemoveAt(0);
+        var sorted = new List<float>(history);
+        sorted.Sort();
+        int n = sorted.Count;
+        return (n % 2 == 1) ? sorted[n / 2] : 0.5f * (sorted[n / 2 - 1] + sorted[n / 2]);
     }
 }

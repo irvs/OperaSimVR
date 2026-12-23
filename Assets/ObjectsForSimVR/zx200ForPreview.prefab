@@ -2402,12 +2402,49 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 31d41c73dbae6e04a8cd1866662983c5, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  PreviewTime: 3
+  PreviewTime: 2
   SubscriberObject: {fileID: 0}
   OffsetSwing: 0
   OffsetBoom: -28.4
   OffsetArm: 0
   OffsetBucket: 0
+  UsePhysicsPrediction: 1
+  UsingPhysicsPrediction: 0
+  JointTimeout: 1
+  MaxExtrapolationTime: 0.5
+  ProgressSearchBack: 0.5
+  ProgressSearchAhead: 3
+  ProgressPriorWeight: 0.01
+  ProgressRateWindow: 1
+  ProgressRate: 0.7
+  LearnProgressRate: 1
+  ProgressRateLearnTimeConstant: 10
+  MinProgressRate: 0.2
+  MaxProgressRate: 1.5
+  RateTimeConstant: 0.5
+  StartDelay: 0.3
+  LearnStartDelay: 1
+  StartMoveThresholdDeg: 1
+  MovingJointSpeedDeg: 3
+  MaxJointSpeedDeg:
+  - 35
+  - 30
+  - 35
+  - 75
+  LearnMaxJointSpeed: 1
+  DeviationGain: 1
+  DeviationRecoverTime: 2
+  EstimatedProgress: 0
+  MeasuredProgressRate: 0
+  Started: 0
+  LimitingJoint: -1
+  HasPreviewJoints: 0
+  PreviewJoints:
+  - 0
+  - 0
+  - 0
+  - 0
+  PreviewPlanTime: 0
 --- !u!54 &8786024472118186884
 Rigidbody:
   m_ObjectHideFlags: 0
@@ -2475,6 +2512,64 @@ MonoBehaviour:
   historyDuration: 2
   historyInterval: 0.5
   Reset: 0
+  UseImprovedPrediction: 1
+  SpeedWindow: 1
+  SpeedStaleTime: 1.5
+  UsePoseStamp: 1
+  UsingPoseStamp: 0
+  SmoothBetweenPoseUpdates: 1
+  MaxExtrapolationTime: 0.5
+  DistanceSmoothTime: 0.1
+  LateralOffsetGain: 0.5
+  MaxLateralOffset: 1
+  SnapToMachineWhenStopped: 1
+  LateralOffsetRecoverTime: 1
+  PredictStartOnPathReceive: 1
+  StartDelay: 0.8
+  LearnStartDelay: 1
+  StartTriggerSpeedRatio: 0.6
+  CruiseSpeed: 0.8
+  LearnCruiseSpeed: 1
+  CruiseLearnTimeConstant: 10
+  MaxCruiseSpeed: 2
+  AccelTimeConstant: 1
+  LearnAccelTimeConstant: 1
+  MinAccelTimeConstant: 0.2
+  MaxAccelTimeConstant: 4
+  StartCruiseSpeed: 0.8
+  LearnStartCruiseSpeed: 1
+  StoppedSpeed: 0.1
+  StartCancelTime: 1.5
+  StartGiveUpTime: 2.5
+  TreatMovingReceiveAsReplan: 1
+  AlignStartToProgress: 1
+  ReplanWhileMoving: 0
+  StartPredicting: 0
+  PredictRotateBeforeStart: 1
+  ShimAngularDistThresholdDeg: 45
+  ShimForwardSamplingDistance: 0.5
+  ShimAllowReverse: 1
+  RotateSpeed: 20
+  LearnRotateSpeed: 1
+  StartHeadingError: 0
+  RotatingBeforeStart: 0
+  UseCmdVel: 1
+  CmdVelTimeout: 0.5
+  CmdActiveThreshold: 0.01
+  CmdDeadTime: 0.3
+  CmdTimeConstant: 0.5
+  LearnCmdVelResponse: 1
+  ExtrapolateCmdRamp: 1
+  CmdSlopeWindow: 1
+  CmdStartRamp: 0.4
+  LearnCmdStartRamp: 1
+  UsingCmdVel: 0
+  CmdLinear: 0
+  MaxPoseJump: 2
+  RequirePathReceived: 1
+  EstimatedSpeed: 0
+  MachineCrossTrack: 0
+  AppliedLateralOffset: 0
   RotationOffsetY: 0
   TangentLookDistance: 1
   RotationSmoothing: 8
@@ -2482,6 +2577,11 @@ MonoBehaviour:
   MaxRotationSpeedDeg: 30
   RotationDeadbandDeg: 3
   FollowMachineHeadingWhenStopped: 1
+  AlignToTerrain: 1
+  TerrainSampleHalfLength: 3
+  TerrainSampleHalfWidth: 1.5
+  MaxTiltDeg: 30
+  TiltSmoothing: 8
   CopyJointFromMachine: 1
   FollowMachineTravelDirection: 1
   DirectionDetectMinSpeed: 0.2

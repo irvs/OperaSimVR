@@ -298,6 +298,18 @@ MonoBehaviour:
   LearnRotateSpeed: 1
   StartHeadingError: 0
   RotatingBeforeStart: 0
+  UseCmdVel: 1
+  CmdVelTimeout: 0.5
+  CmdActiveThreshold: 0.01
+  CmdDeadTime: 0.3
+  CmdTimeConstant: 0.5
+  LearnCmdVelResponse: 1
+  ExtrapolateCmdRamp: 1
+  CmdSlopeWindow: 1
+  CmdStartRamp: 0.4
+  LearnCmdStartRamp: 1
+  UsingCmdVel: 0
+  CmdLinear: 0
   MaxPoseJump: 2
   RequirePathReceived: 1
   EstimatedSpeed: 0

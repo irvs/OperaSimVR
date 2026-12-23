@@ -14,6 +14,7 @@ using UnityEngine;
 ///   pred_err_*  : 予測誤差       preview(t - T) - actual(t)  … T 秒前に表示した予測が実際に当たったか
 ///                 (T = PrevForBackhoe.LeadTime。preview(t - T) は記録した履歴から線形補間)
 ///   *_norm      : 4関節の誤差の二乗和平方根 (deg)
+///   physics     : 1 = 物理挙動を考慮した予測 (PrevForBackhoe.UsePhysicsPrediction), 0 = 従来方式
 /// </summary>
 public class PreviewJointErrorLogger : MonoBehaviour
 {
@@ -134,6 +135,7 @@ public class PreviewJointErrorLogger : MonoBehaviour
         cols.Add(F(horizon));
         cols.Add(preview.PreviewPlanTime.ToString("F4", IC));
         cols.Add((now - machineJoints.LastReceivedTime).ToString("F4", IC)); // 実機データの鮮度
+        cols.Add(preview.UsingPhysicsPrediction ? "1" : "0");                // 物理挙動を考慮した予測か
 
         writer.WriteLine(string.Join(",", cols));
 
@@ -221,6 +223,7 @@ public class PreviewJointErrorLogger : MonoBehaviour
         header.Add("horizon");
         header.Add("plan_time");
         header.Add("actual_age");
+        header.Add("physics");
         writer.WriteLine(string.Join(",", header));
 
         linesSinceFlush = 0;
