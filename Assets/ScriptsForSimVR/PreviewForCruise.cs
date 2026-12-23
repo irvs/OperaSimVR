@@ -101,6 +101,30 @@ public class PreviewForCruise : MonoBehaviour
     [Tooltip("確認用: 発進前の旋回を待っているか")]
     public bool RotatingBeforeStart;
 
+    [Header("速度指令 (cmd_vel) による予測")]
+    [Tooltip("SubscriberObject に CmdVelSubscriber があり、速度指令を受信できている間は指令から予測する。" +
+             "受信できないとき (指令が CmdVelTimeout 以上途切れたとき) は、位置だけによる予測に戻る")]
+    public bool UseCmdVel = true;
+    [Tooltip("この時間 (s) 速度指令が届かなければ、受信できていないとみなす")]
+    public float CmdVelTimeout = 0.5f;
+    [Tooltip("指令がこの値 (m/s または rad/s) を超えたら、コントローラが動かし始めたとみなす")]
+    public float CmdActiveThreshold = 0.01f;
+    [Tooltip("指令から実機が反応し始めるまでのむだ時間 (s)。LearnCmdVelResponse が true なら実測から更新される")]
+    public float CmdDeadTime = 0.3f;
+    [Tooltip("指令に対する実機の速度の応答の時定数 (s)。LearnCmdVelResponse が true なら実測から更新される")]
+    public float CmdTimeConstant = 0.5f;
+    [Tooltip("むだ時間と時定数を、指令と推定速度の記録から学習する")]
+    public bool LearnCmdVelResponse = true;
+    [Tooltip("指令が加速・減速の途中 (velocity smoother 等で徐々に変わっている) なら、その変化がこの先も続くと仮定する。" +
+             "false なら最新の指令がそのまま続くと仮定する")]
+    public bool ExtrapolateCmdRamp = true;
+    [Tooltip("指令の変化率を求める時間 (s)")]
+    public float CmdSlopeWindow = 1.0f;
+    [Tooltip("確認用: 速度指令で予測しているか")]
+    public bool UsingCmdVel;
+    [Tooltip("確認用: 最後に受信した前後方向の速度指令 (m/s, 後退は負)")]
+    public float CmdLinear;
+
     [Header("外れ値対策")]
     [Tooltip("姿勢の1回の更新でこの距離 (m) を超える移動は位置の飛びとみなし、速度推定をリセットする。" +
              "姿勢メッセージはまとめて届くことがあり更新間隔が当てにならないので、速さではなく距離で判定する")]
@@ -171,6 +195,7 @@ public class PreviewForCruise : MonoBehaviour
     FieldMainManager FieldManager;
     PoseSubscriber MachinePoseSubscriber;
     PathSubscriber PathSub;
+    CmdVelSubscriber CmdVelSub;
     ModeSelector mode;
 
     // 関節反映用 (実機の角度取得元 / プレビュー側の関節)
@@ -238,6 +263,7 @@ public class PreviewForCruise : MonoBehaviour
         ModelIdentifier = SubscriberObject.GetComponent<ModelIdentifier>();
         MachinePoseSubscriber = SubscriberObject.GetComponent<PoseSubscriber>();
         PathSub = SubscriberObject.GetComponent<PathSubscriber>();
+        CmdVelSub = SubscriberObject.GetComponent<CmdVelSubscriber>();
         // プレビュー生成前に受信済みの経路は発進予測の対象にしない
         lastPathReceiveCount = PathSub != null ? PathSub.ReceiveCount : 0;
 
@@ -331,6 +357,8 @@ public class PreviewForCruise : MonoBehaviour
         if (UseImprovedPrediction)
         {
             predictedDistance = ApplyStartPrediction(speed, predictedDistance, currentPos);
+            // 速度指令を受信できていれば、指令から予測する (できなければ位置だけによる予測のまま)
+            if (UpdateCmdVel(speed)) predictedDistance = CmdVelDistance(Time.time);
             if (SmoothBetweenPoseUpdates)
             {
                 // 予測距離は姿勢が届くたびに段差がつくので、短い時定数でならす
@@ -597,6 +625,161 @@ public class PreviewForCruise : MonoBehaviour
         double dt = latest.time - first.time;
         if (dt < 0.05) return 0f;
         return (float)((latest.arc - first.arc) / dt);
+    }
+
+    // ---------------------------
+    // 速度指令 (cmd_vel) による予測
+    // 実機の速度は、指令にむだ時間 CmdDeadTime だけ遅れて、時定数 CmdTimeConstant の一次遅れで追従するとみなす。
+    // むだ時間の間に実機が従うのは既に受信した過去の指令なので、指令の履歴をそのまま使い、その先は最新の指令が続くと仮定する。
+    // 経路を受信してから、コントローラが最初の指令 (前進・旋回) を出すまでは、位置だけによる発進予測を使う。
+    // ---------------------------
+    readonly List<(float time, float cmd)> cmdHistory = new List<(float, float)>();
+    readonly List<(float cmd, float speed)> cmdFitBuffer = new List<(float, float)>();   // CmdFitInterval ごとの (指令, 推定速度)
+    readonly List<float> observedCmdDeadTimes = new List<float>();
+    readonly List<float> observedCmdTaus = new List<float>();
+    const float CmdFitInterval = 0.1f;   // 学習用の記録の間隔 (s)
+    const float CmdFitBufferTime = 30f;  // 学習に使う記録の長さ (s)
+    const float CmdFitPeriod = 5f;       // 学習の間隔 (s)
+    int lastCmdReceiveCount = 0;
+    float lastCmdActiveTime = -1f;       // コントローラが最後に 0 でない指令を出していた時刻
+    float cmdModelSpeed = 0f;            // 指令から求めた現在の実機の速度 (m/s)
+    bool cmdWasUsed = false;
+    float cmdFitSampleTimer = 0f, cmdFitTimer = 0f;
+
+    // 毎フレーム呼ぶ。速度指令で予測できるときは true
+    bool UpdateCmdVel(float speed)
+    {
+        float now = Time.time;
+        bool fresh = UseCmdVel && CmdVelSub != null && CmdVelSub.IsFresh(CmdVelTimeout);
+        if (CmdVelSub != null && CmdVelSub.ReceiveCount != lastCmdReceiveCount)
+        {
+            lastCmdReceiveCount = CmdVelSub.ReceiveCount;
+            cmdHistory.Add((now, Mathf.Min(Mathf.Abs(CmdVelSub.LinearX), MaxCruiseSpeed)));
+            if (Mathf.Abs(CmdVelSub.LinearX) > CmdActiveThreshold || Mathf.Abs(CmdVelSub.AngularZ) > CmdActiveThreshold)
+                lastCmdActiveTime = now;
+        }
+        while (cmdHistory.Count > 1 && cmdHistory[1].time < now - 5f) cmdHistory.RemoveAt(0);
+        CmdLinear = CmdVelSub != null ? CmdVelSub.LinearX : 0f;
+
+        if (!fresh || cmdHistory.Count == 0)
+        {
+            cmdFitBuffer.Clear();
+            cmdWasUsed = false;
+            UsingCmdVel = false;
+            return false;
+        }
+
+        // 指令から求める現在の速度。使い始めは推定速度から始め、その後も推定速度へゆっくり寄せてずれをためない
+        float dt = Time.deltaTime;
+        if (!cmdWasUsed) cmdModelSpeed = speed;
+        float tau = Mathf.Max(0.05f, CmdTimeConstant);
+        cmdModelSpeed += (CmdAt(now - CmdDeadTime) - cmdModelSpeed) * (1f - Mathf.Exp(-dt / tau));
+        cmdModelSpeed += (speed - cmdModelSpeed) * (1f - Mathf.Exp(-dt / 2f));
+        cmdWasUsed = true;
+
+        // むだ時間と時定数の学習
+        if (LearnCmdVelResponse)
+        {
+            cmdFitSampleTimer += dt;
+            while (cmdFitSampleTimer >= CmdFitInterval)
+            {
+                cmdFitSampleTimer -= CmdFitInterval;
+                cmdFitBuffer.Add((CmdAt(now), speed));
+            }
+            int maxCount = Mathf.RoundToInt(CmdFitBufferTime / CmdFitInterval);
+            if (cmdFitBuffer.Count > maxCount) cmdFitBuffer.RemoveRange(0, cmdFitBuffer.Count - maxCount);
+            cmdFitTimer += dt;
+            if (cmdFitTimer >= CmdFitPeriod)
+            {
+                cmdFitTimer = 0f;
+                FitCmdResponse();
+            }
+        }
+
+        // 経路を受信してから、コントローラがまだ動かし始めていなければ、位置だけによる発進予測を使う
+        bool controllerActive = lastCmdActiveTime >= 0f && (PathSub == null || lastCmdActiveTime >= PathSub.LastReceivedTime);
+        UsingCmdVel = controllerActive;
+        return controllerActive;
+    }
+
+    // 時刻 t の指令 (前後方向の速さ m/s)。t が最新の受信より後なら最新の指令
+    float CmdAt(float t)
+    {
+        if (cmdHistory.Count == 0) return 0f;
+        for (int i = cmdHistory.Count - 1; i >= 0; i--)
+            if (cmdHistory[i].time <= t) return cmdHistory[i].cmd;
+        return cmdHistory[0].cmd;
+    }
+
+    // 指令から求める PredictTime 秒間の走行距離
+    float CmdVelDistance(float now)
+    {
+        float tau = Mathf.Max(0.05f, CmdTimeConstant);
+        const float step = 0.05f;
+        // 最新の指令と、その変化率 (加速中は巡航速度まで、減速中は 0 まで変化が続くとみなす)
+        float cmdNow = CmdAt(now);
+        float window = Mathf.Max(0.1f, CmdSlopeWindow);
+        float slope = ExtrapolateCmdRamp ? (cmdNow - CmdAt(now - window)) / window : 0f;
+        float cap = Mathf.Min(Mathf.Max(CruiseSpeed, cmdNow), MaxCruiseSpeed);
+        float v = cmdModelSpeed, dist = 0f;
+        for (float t = 0f; t < PredictTime - 1e-4f; t += step)
+        {
+            float h = Mathf.Min(step, PredictTime - t);
+            float q = now - CmdDeadTime + t;
+            float u;
+            if (q <= now) u = CmdAt(q);   // むだ時間の間は、既に受信した指令に従う
+            else
+            {
+                u = cmdNow + slope * (q - now);
+                u = slope > 0f ? Mathf.Min(u, cap) : Mathf.Max(u, 0f);
+            }
+            v += (u - v) * (1f - Mathf.Exp(-h / tau));
+            dist += v * h;
+        }
+        return dist;
+    }
+
+    // 記録した (指令, 推定速度) に合うむだ時間と時定数を格子探索で求める。
+    // 推定速度は直近 SpeedWindow 秒の平均なので、モデルの速度も同じ窓で平均してから比べる
+    void FitCmdResponse()
+    {
+        int n = cmdFitBuffer.Count;
+        if (n < Mathf.RoundToInt(10f / CmdFitInterval)) return;
+        float maxCmd = 0f;
+        for (int i = 0; i < n; i++) maxCmd = Mathf.Max(maxCmd, cmdFitBuffer[i].cmd);
+        if (maxCmd < 0.2f) return;   // ほとんど動いていない区間では学習しない
+
+        int win = Mathf.Max(1, Mathf.RoundToInt(SpeedWindow / CmdFitInterval));
+        float bestErr = float.MaxValue, bestL = CmdDeadTime, bestTau = CmdTimeConstant;
+        float[] v = new float[n];
+        for (int li = 0; li <= 15; li++)
+        {
+            float L = li * 0.1f;
+            int shift = Mathf.RoundToInt(L / CmdFitInterval);
+            for (int ti = 1; ti <= 30; ti++)
+            {
+                float tau = ti * 0.1f;
+                float k = 1f - Mathf.Exp(-CmdFitInterval / tau);
+                v[0] = cmdFitBuffer[0].speed;
+                for (int i = 1; i < n; i++)
+                {
+                    float u = cmdFitBuffer[Mathf.Max(0, i - shift)].cmd;
+                    v[i] = v[i - 1] + (u - v[i - 1]) * k;
+                }
+                float err = 0f, sum = 0f;
+                for (int i = 0; i < n; i++)
+                {
+                    sum += v[i];
+                    if (i >= win) sum -= v[i - win];
+                    if (i < win + shift) continue;   // 初期値の影響が残る間は比べない
+                    float e = sum / win - cmdFitBuffer[i].speed;
+                    err += e * e;
+                }
+                if (err < bestErr) { bestErr = err; bestL = L; bestTau = tau; }
+            }
+        }
+        CmdDeadTime = AddObservation(observedCmdDeadTimes, bestL);
+        CmdTimeConstant = AddObservation(observedCmdTaus, bestTau);
     }
 
     // ---------------------------
