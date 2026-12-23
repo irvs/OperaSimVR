@@ -285,6 +285,10 @@ MonoBehaviour:
   LearnStartCruiseSpeed: 1
   StoppedSpeed: 0.1
   StartCancelTime: 1.5
+  StartGiveUpTime: 2.5
+  TreatMovingReceiveAsReplan: 1
+  AlignStartToProgress: 1
+  ReplanWhileMoving: 0
   StartPredicting: 0
   PredictRotateBeforeStart: 1
   ShimAngularDistThresholdDeg: 45

@@ -71,7 +71,7 @@ public class PreviewForCruise : MonoBehaviour
     [Tooltip("発進前の旋回で、StartDelay にこの時間 (s) + 2 s を足しても旋回が始まらなければ、旋回の仮定をやめる")]
     public float StartCancelTime = 1.5f;
     [Tooltip("予測した発進時刻からこの時間 (s) が過ぎても動かなければ、発進予測を取り消す")]
-    public float StartGiveUpTime = 5f;
+    public float StartGiveUpTime = 2.5f;
     [Tooltip("経路を受信したとき実機が StoppedSpeed 以上で動いていれば、停止からの発進ではなく走行中の計画し直しとみなす。" +
              "発進遅れを置かずに今の速度から StartCruiseSpeed まで加速すると予測し、発進遅れの学習にも使わない")]
     public bool TreatMovingReceiveAsReplan = true;
@@ -202,6 +202,7 @@ public class PreviewForCruise : MonoBehaviour
     bool hasLastPose = false;
     float arcLength = 0f;
     float startArcBase = 0f;   // 発進予測の基準にする走行距離 (受信時、または旋回の終わり)
+    float startAlongBase = float.NaN;   // 発進予測の基準にする、経路に沿った実機の位置 (m)
     float smoothedDistance = 0f;     // ならした予測距離 (SmoothBetweenPoseUpdates 用)
     int lastPoseReceiveCount = -1;   // 最後に取り込んだ PoseSubscriber.PoseReceiveCount
     float lastSampleUnityTime = -1f; // 最後に姿勢を取り込んだ Time.time (停止判定用)
@@ -360,8 +361,22 @@ public class PreviewForCruise : MonoBehaviour
             // ---------------------------
             List<Vector3> path = PathSub.PathPoints;
             Vector3 localPos = currentPos - Reference.transform.position;
-            ProjectOnPath(localPos, path, out int seg, out float segT, out Vector3 proj);
-            Vector3 local = AdvanceAlongPath(path, seg, segT, predictedDistance, out int previewSeg, out float previewT);
+            ProjectOnPath(localPos, path, out int seg, out float segT, out Vector3 proj, out float behindStart);
+            Vector3 local;
+            int previewSeg; float previewT;
+            if (behindStart > 0f)
+            {
+                // 実機が経路の始点より手前にいる: 手前の距離を差し引いて進める (始点の手前は最初の線分を延長して扱う)
+                Vector3 dir0 = path[1] - path[0]; dir0.y = 0f; dir0 = dir0.sqrMagnitude > 1e-8f ? dir0.normalized : Vector3.zero;
+                proj = path[0] - dir0 * behindStart;
+                float adv = predictedDistance - behindStart;
+                if (adv >= 0f) local = AdvanceAlongPath(path, 0, 0f, adv, out previewSeg, out previewT);
+                else { local = path[0] + dir0 * adv; previewSeg = 0; previewT = 0f; }
+            }
+            else
+            {
+                local = AdvanceAlongPath(path, seg, segT, predictedDistance, out previewSeg, out previewT);
+            }
             previewIndex = previewT < 0.5f ? previewSeg : previewSeg + 1;
 
             // 実機の経路からの横ずれを、予測位置にも一部引き継ぐ
@@ -617,6 +632,7 @@ public class PreviewForCruise : MonoBehaviour
                 StartPredicting = true;
                 predictedStartTime = PathSub.LastReceivedTime + StartDelay;
                 startArcBase = arcLength;
+                startAlongBase = MachineAlongPath(currentPos);
                 // まだ動いている間の受信は、走行中の計画し直しとみなす
                 ReplanWhileMoving = TreatMovingReceiveAsReplan && speed >= StoppedSpeed;
 
@@ -658,7 +674,7 @@ public class PreviewForCruise : MonoBehaviour
         {
             UpdateRotationBeforeStart(now, currentPos);
             // 旋回が終わったら、そこからの走行距離で進み具合を見る (旋回中の位置の動きは数えない)
-            if (!RotatingBeforeStart) startArcBase = arcLength;
+            if (!RotatingBeforeStart) { startArcBase = arcLength; startAlongBase = MachineAlongPath(currentPos); }
         }
 
         // 巡航速度近くまで加速したら、実測速度による予測に戻す (旋回中の見かけの速度では戻さない)
@@ -688,7 +704,12 @@ public class PreviewForCruise : MonoBehaviour
             float elapsed = now - predictedStartTime;
             if (AlignStartToProgress && elapsed > 0f && !RotatingBeforeStart)
             {
-                float progress = Mathf.Max(0f, arcLength - startArcBase);
+                // 進み具合は経路に沿った前向きの移動量で数える (逆向きの動きや位置の飛びを進んだと数えない)。
+                // 経路が使えないときだけ、向きを区別しない走行距離を使う
+                float along = MachineAlongPath(currentPos);
+                float progress = (!float.IsNaN(along) && !float.IsNaN(startAlongBase))
+                    ? Mathf.Max(0f, along - startAlongBase)
+                    : Mathf.Max(0f, arcLength - startArcBase);
                 elapsed = Mathf.Min(elapsed, TimeToTravel(progress, AccelTimeConstant, StartCruiseSpeed));
             }
             float a = Mathf.Max(0f, elapsed);
@@ -963,15 +984,22 @@ public class PreviewForCruise : MonoBehaviour
     // 点 p を経路の線分に (水平面で) 射影し、最も近い線分番号・線分内の位置 (0〜1)・射影点を返す
     // ---------------------------
     static void ProjectOnPath(Vector3 p, List<Vector3> path, out int seg, out float segT, out Vector3 proj)
+        => ProjectOnPath(p, path, out seg, out segT, out proj, out _);
+
+    // behindStart: 最も近いのが最初の線分で、実機が始点より手前 (線分の延長上) にいるとき、その手前の距離 (m)。それ以外は 0
+    static void ProjectOnPath(Vector3 p, List<Vector3> path, out int seg, out float segT, out Vector3 proj, out float behindStart)
     {
-        seg = 0; segT = 0f; proj = path[0];
+        seg = 0; segT = 0f; proj = path[0]; behindStart = 0f;
         float best = float.MaxValue;
+        float rawT0 = 0f, len0 = 0f;
         for (int i = 0; i < path.Count - 1; i++)
         {
             Vector3 a = path[i], b = path[i + 1];
             float abx = b.x - a.x, abz = b.z - a.z;
             float len2 = abx * abx + abz * abz;
-            float t = len2 > 1e-8f ? Mathf.Clamp01(((p.x - a.x) * abx + (p.z - a.z) * abz) / len2) : 0f;
+            float rawT = len2 > 1e-8f ? ((p.x - a.x) * abx + (p.z - a.z) * abz) / len2 : 0f;
+            if (i == 0) { rawT0 = rawT; len0 = Mathf.Sqrt(len2); }
+            float t = Mathf.Clamp01(rawT);
             Vector3 q = Vector3.Lerp(a, b, t);
             float dx = p.x - q.x, dz = p.z - q.z;
             float d2 = dx * dx + dz * dz;
@@ -980,6 +1008,20 @@ public class PreviewForCruise : MonoBehaviour
                 best = d2; seg = i; segT = t; proj = q;
             }
         }
+        if (seg == 0 && rawT0 < 0f) behindStart = -rawT0 * len0;
+    }
+
+    // 経路に沿った実機の位置 (始点からの水平距離 m。始点より手前は負)。経路が使えなければ NaN
+    float MachineAlongPath(Vector3 currentPos)
+    {
+        if (PathSub == null || Reference == null) return float.NaN;
+        List<Vector3> path = PathSub.PathPoints;
+        if (path == null || path.Count < 2) return float.NaN;
+        ProjectOnPath(currentPos - Reference.transform.position, path, out int seg, out float segT, out _, out float behind);
+        if (behind > 0f) return -behind;
+        float s = 0f;
+        for (int i = 0; i < seg; i++) s += HorizontalDistance(path[i], path[i + 1]);
+        return s + segT * HorizontalDistance(path[seg], path[seg + 1]);
     }
 
     // ---------------------------
