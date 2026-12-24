@@ -70,11 +70,17 @@ public class PrevForBackhoe : MonoBehaviour
     public float StartMoveThresholdDeg = 1.0f;
     [Tooltip("受信時に関節がこの速さ (deg/s) 以上で動いていれば、動作中の計画し直しとみなして発進遅れを置かない")]
     public float MovingJointSpeedDeg = 3.0f;
+    [Tooltip("予測した発進時刻からこの時間 (s) が過ぎても動き出さなければ、実機はこの計画を実行しないとみなし、プレビューを実機に重ねる" +
+             "（実機が計画を実行せず、同じ計画が再送される場合など）")]
+    public float StartGiveUpTime = 2.0f;
+    [Tooltip("確認用: 動き出さないので、この計画の実行を見込むのをやめたか")]
+    public bool StartGivenUp;
 
     [Header("関節の速度上限 (油圧の流量による制限) [swing, boom, arm, bucket]")]
     [Tooltip("各関節の最大角速度 (deg/s)。計画がこれより速い動きを求める区間では、実機は計画より遅れるとみなす。LearnMaxJointSpeed が true なら実測から更新される")]
     public float[] MaxJointSpeedDeg = { 35f, 30f, 35f, 75f };
-    [Tooltip("各関節の最大角速度を、計画ごとの実測の最大値から学習する")]
+    [Tooltip("各関節の最大角速度を、実測の最大値がこれを超えたときに引き上げる。" +
+             "下げる方向には学習しない（油圧の応答の遅れで山が低く出るのを、速度上限と取り違えて下げすぎるため）")]
     public bool LearnMaxJointSpeed = true;
 
     [Header("計画からのずれ")]
@@ -82,6 +88,15 @@ public class PrevForBackhoe : MonoBehaviour
     [Range(0f, 1f)] public float DeviationGain = 1.0f;
     [Tooltip("引き継いだずれが小さくなる時定数 (s)。実機は計画に追い付こうとするので、先ほど小さくする")]
     public float DeviationRecoverTime = 2.0f;
+    [Tooltip("計画を最後までたどり終え、実機が止まっているときは、ずれを小さくせずにそのまま引き継ぐ (プレビューを実機に重ねる)。" +
+             "実機は計画の終点との差を残したまま止まるので、小さくすると停止中も一定のずれが残る")]
+    public bool HoldDeviationWhenFinished = true;
+    [Tooltip("計画の終点からこの時間 (s, 計画の時刻) 以内まで進んでいれば、たどり終えたとみなす")]
+    public float FinishedProgressMargin = 0.2f;
+    [Tooltip("残りの計画で、どの関節もこの角度 (deg) 未満しか動かないなら、たどり終えたとみなす（実機は計画の終わりの小さな動きを省いて止まることがある）")]
+    public float FinishedRemainingDeg = 2.0f;
+    [Tooltip("ずれを引き継ぐ割合を切り替えるときの時定数 (s)。表示が跳ばないようにする")]
+    public float HoldBlendTime = 0.3f;
 
     [Header("確認用 (物理挙動を考慮した予測)")]
     [Tooltip("実機が今いる計画上の時刻 (s)")]
@@ -92,6 +107,8 @@ public class PrevForBackhoe : MonoBehaviour
     public bool Started;
     [Tooltip("予測の間に、速度上限で計画より遅れるとみなした関節 (-1: なし, 0: swing, 1: boom, 2: arm, 3: bucket)")]
     public int LimitingJoint = -1;
+    [Tooltip("計画をたどり終えて止まっているので、ずれを小さくせずに引き継いでいるか")]
+    public bool HoldingDeviation;
 
     [Header("評価用 (読み取り専用)")]
     [Tooltip("プレビューに関節角を適用したことがあるか")]
@@ -112,6 +129,7 @@ public class PrevForBackhoe : MonoBehaviour
     double lastJointSampleTime = -1; // 最後に取り込んだ実機の関節角の時刻
     double progressSampleTime = -1;  // EstimatedProgress を求めた関節角の時刻
     bool fullSearch;
+    float holdBlend;                 // 0: ずれを小さくしていく 〜 1: そのまま引き継ぐ
     double lastLearnTime = -1;       // 前回学習した関節角の時刻                 // 次の進み具合の推定は計画全体から探す (途中から使い始めたとき)
     readonly double[] machineQ = new double[NJ];  // 最後に取り込んだ実機の関節角 (rad)
     readonly double[] deviation = new double[NJ]; // 実機 − 計画 (rad)
@@ -232,6 +250,7 @@ public class PrevForBackhoe : MonoBehaviour
     //       ・たどる速さは、今の値から時定数 RateTimeConstant で ProgressRate に近づく (加減速の遅れ)
     //       ・どの関節も MaxJointSpeedDeg を超えないよう、たどる速さを抑える (油圧の流量による速度上限)
     //  4. 予測姿勢 = 計画(s) + (実機 − 計画) のずれを時定数 DeviationRecoverTime で小さくしたもの
+    //     (計画をたどり終えて止まっているときは、ずれを小さくしない = 実機に重ねる)
     //  発進遅れ・たどる速さ・速度上限は実測から学習する。実機の関節角を受信できないときは false (従来方式に戻る)
     // ===========================================================================
     bool UpdatePhysics(bool newPlan)
@@ -272,7 +291,11 @@ public class PrevForBackhoe : MonoBehaviour
         double t = progressSampleTime;
         float s = EstimatedProgress;
         float r = Started ? Mathf.Clamp(MeasuredProgressRate, 0f, MaxProgressRate) : 0f;
-        double startTime = Started ? double.NegativeInfinity : Math.Max(planRxTime + StartDelay, progressSampleTime);
+        // 予定の発進時刻を大きく過ぎても動き出さなければ、この計画は実行されないとみなす
+        StartGivenUp = !Started && progressSampleTime > planRxTime + StartDelay + StartGiveUpTime;
+        double startTime = Started ? double.NegativeInfinity
+                         : StartGivenUp ? double.PositiveInfinity
+                         : Math.Max(planRxTime + StartDelay, progressSampleTime);
         float tau = Mathf.Max(0.05f, RateTimeConstant);
         const float step = 0.05f;
         LimitingJoint = -1;
@@ -297,6 +320,19 @@ public class PrevForBackhoe : MonoBehaviour
         var predicted = new double[NJ];
         for (int j = 0; j < NJ; j++) predicted[j] = tmpA[j] + deviation[j] * decay;
 
+        // 計画をたどり終えて (または実行されないとみなして) 止まっていれば、プレビューを実機に重ねる (切り替えはなめらかに)。
+        // 進み具合を終点まで進めてからずれを足すと、終点の少し手前で止まったときに実機と重ならないので、実機の関節角そのものに寄せる
+        bool finished = EstimatedProgress >= planEnd - FinishedProgressMargin || RemainingPlanMotionDeg(EstimatedProgress) < FinishedRemainingDeg;
+        HoldingDeviation = HoldDeviationWhenFinished
+                           && (finished || StartGivenUp)
+                           && MaxJointSpeedNow() < MovingJointSpeedDeg;
+        float holdTarget = HoldingDeviation ? 1f : 0f;
+        holdBlend = HoldBlendTime > 0f
+            ? holdBlend + (holdTarget - holdBlend) * (1f - Mathf.Exp(-Time.deltaTime / HoldBlendTime))
+            : holdTarget;
+        if (holdBlend > 1e-4f)
+            for (int j = 0; j < NJ; j++) predicted[j] += JointDelta(j, predicted[j], machineQ[j]) * holdBlend;
+
         ApplyJointAngles(predicted);
         for (int j = 0; j < NJ; j++) PreviewJoints[j] = predicted[j];
         PreviewPlanTime = s;
@@ -315,9 +351,10 @@ public class PrevForBackhoe : MonoBehaviour
         progressSampleTime = -1;
         fullSearch = !received;
 
-        // 受信時に関節が動いていれば動作中の計画し直し: 発進遅れを置かず、今のたどる速さから続ける
+        // 受信時に関節が動いていれば動作中の計画し直し: 発進遅れを置かず、今のたどる速さから続ける。
+        // 途中から使い始めたとき (関節角の受信が途切れた後など) も、動いているかどうかで決める
         float jointSpeed = MaxJointSpeedNow();
-        Started = !received || jointSpeed >= MovingJointSpeedDeg;
+        Started = jointSpeed >= MovingJointSpeedDeg;
         if (!Started) MeasuredProgressRate = 0f;
         startArmed = received && !Started;
         Array.Copy(machineQ, rxQ, NJ);
@@ -394,6 +431,10 @@ public class PrevForBackhoe : MonoBehaviour
         // 発進遅れ: 受信時の関節角から StartMoveThresholdDeg 動いた時刻から、
         // モデルでそこまで動くのにかかる時間 (計画上の時刻 / ProgressRate) を引いたもの
         // ---------------------------
+        if (!Started && !startArmed && MaxJointSpeedNow() >= MovingJointSpeedDeg)
+        {
+            Started = true;   // 途中から使い始めた計画で動き出した (発進遅れの学習には使わない)
+        }
         if (startArmed)
         {
             double elapsed = sampleTime - planRxTime;
@@ -453,8 +494,9 @@ public class PrevForBackhoe : MonoBehaviour
         }
     }
 
-    // 1 つの計画が終わった (次を受信した): その計画の実測の最大角速度で速度上限を学習する。
-    // 計画がそれより速い動きを求めていた (= 実機が速度上限に当たっていた) とき、または今の上限を超えていたときだけ使う
+    // 1 つの計画が終わった (次を受信した): その計画の実測の最大角速度が今の上限を超えていれば、上限を引き上げる。
+    // 下げる方向には学習しない: 計画が求める速さに実機が届かないのは、多くは油圧の応答の遅れで山がならされるためで、
+    // それを速度上限とみなして下げると、速度上限による遅れを過大に見込んでしまう (実測で arm が 35 → 14 deg/s まで下がった)
     void FinishSpeedLearning()
     {
         if (!LearnMaxJointSpeed || !peakValid) return;
@@ -462,8 +504,8 @@ public class PrevForBackhoe : MonoBehaviour
         {
             float obs = observedPeakSpeed[j];
             if (obs < 5f) continue;
-            if (demandedPeakSpeed[j] > 1.2f * obs || obs > MaxJointSpeedDeg[j])
-                MaxJointSpeedDeg[j] = AddObservation(observedMaxSpeeds[j], obs);
+            if (obs > MaxJointSpeedDeg[j])
+                MaxJointSpeedDeg[j] = Mathf.Max(MaxJointSpeedDeg[j], AddObservation(observedMaxSpeeds[j], obs));
         }
     }
 
@@ -509,6 +551,23 @@ public class PrevForBackhoe : MonoBehaviour
         PlanAt(s - h, tmpA);
         PlanAt(s + h, v);
         for (int j = 0; j < NJ; j++) v[j] = JointDelta(j, tmpA[j], v[j]) / (2 * h);
+    }
+
+    // 計画上の時刻 s から終点までに、各関節が動く角度の最大値 (deg)
+    float RemainingPlanMotionDeg(float s)
+    {
+        PlanAt(s, tmpB);
+        var end = PlanPosition[PlanPosition.Count - 1].joints;
+        double m = 0;
+        for (int j = 0; j < NJ; j++)
+        {
+            double qs = tmpB[j];
+            m = Math.Max(m, Math.Abs(JointDelta(j, qs, end[j])));
+            // 途中で行って戻る動きも数える
+            for (int i = 0; i < PlanPosition.Count; i++)
+                if (PlanPosition[i].time > s) m = Math.Max(m, Math.Abs(JointDelta(j, qs, PlanPosition[i].joints[j])));
+        }
+        return (float)(m * Mathf.Rad2Deg);
     }
 
     // 計画の始点から、いずれかの関節が thresholdDeg 変わる計画上の時刻

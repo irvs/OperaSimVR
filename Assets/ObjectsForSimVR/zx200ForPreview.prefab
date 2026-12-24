@@ -2402,7 +2402,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 31d41c73dbae6e04a8cd1866662983c5, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  PreviewTime: 2
+  PreviewTime: 4
   SubscriberObject: {fileID: 0}
   OffsetSwing: 0
   OffsetBoom: -28.4
@@ -2426,6 +2426,8 @@ MonoBehaviour:
   LearnStartDelay: 1
   StartMoveThresholdDeg: 1
   MovingJointSpeedDeg: 3
+  StartGiveUpTime: 2
+  StartGivenUp: 0
   MaxJointSpeedDeg:
   - 35
   - 30
@@ -2434,10 +2436,15 @@ MonoBehaviour:
   LearnMaxJointSpeed: 1
   DeviationGain: 1
   DeviationRecoverTime: 2
+  HoldDeviationWhenFinished: 1
+  FinishedProgressMargin: 0.2
+  FinishedRemainingDeg: 2
+  HoldBlendTime: 0.3
   EstimatedProgress: 0
   MeasuredProgressRate: 0
   Started: 0
   LimitingJoint: -1
+  HoldingDeviation: 0
   HasPreviewJoints: 0
   PreviewJoints:
   - 0

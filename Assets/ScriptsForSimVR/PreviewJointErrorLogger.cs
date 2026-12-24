@@ -15,6 +15,16 @@ using UnityEngine;
 ///                 (T = PrevForBackhoe.LeadTime。preview(t - T) は記録した履歴から線形補間)
 ///   *_norm      : 4関節の誤差の二乗和平方根 (deg)
 ///   physics     : 1 = 物理挙動を考慮した予測 (PrevForBackhoe.UsePhysicsPrediction), 0 = 従来方式
+///   以下は PrevForBackhoe の物理挙動を考慮した予測の内部状態と学習値 (physics = 0 の行では最後の値のまま)
+///   est_progress      : 実機が今いる計画上の時刻 (s)
+///   measured_rate     : 実測した、計画をたどる速さ (計画の時刻 / 実時間)
+///   progress_rate     : 予測に使う、計画をたどる速さ (学習値)
+///   start_delay       : 計画受信から動き出すまでの遅れ (s, 学習値)
+///   started           : 今回の計画で実機が動き出していれば 1
+///   limiting_joint    : 予測の間に速度上限に当たるとみなした関節 (-1: なし, 0: swing, 1: boom, 2: arm, 3: bucket)
+///   holding_deviation : 計画をたどり終えて (または実行されないとみなして) 止まっているので、プレビューを実機に重ねていれば 1
+///   start_given_up    : 予定の発進時刻を StartGiveUpTime 過ぎても動き出さないので、計画の実行を見込むのをやめていれば 1
+///   max_speed_*       : 各関節の速度上限 (deg/s, 学習値)
 /// </summary>
 public class PreviewJointErrorLogger : MonoBehaviour
 {
@@ -136,6 +146,17 @@ public class PreviewJointErrorLogger : MonoBehaviour
         cols.Add(preview.PreviewPlanTime.ToString("F4", IC));
         cols.Add((now - machineJoints.LastReceivedTime).ToString("F4", IC)); // 実機データの鮮度
         cols.Add(preview.UsingPhysicsPrediction ? "1" : "0");                // 物理挙動を考慮した予測か
+        // 物理挙動を考慮した予測の内部状態と学習値
+        cols.Add(F(preview.EstimatedProgress));
+        cols.Add(F(preview.MeasuredProgressRate));
+        cols.Add(F(preview.ProgressRate));
+        cols.Add(F(preview.StartDelay));
+        cols.Add(preview.Started ? "1" : "0");
+        cols.Add(preview.LimitingJoint.ToString(IC));
+        cols.Add(preview.HoldingDeviation ? "1" : "0");
+        cols.Add(preview.StartGivenUp ? "1" : "0");
+        for (int i = 0; i < 4; i++)
+            cols.Add(preview.MaxJointSpeedDeg != null && i < preview.MaxJointSpeedDeg.Length ? F(preview.MaxJointSpeedDeg[i]) : "");
 
         writer.WriteLine(string.Join(",", cols));
 
@@ -224,6 +245,15 @@ public class PreviewJointErrorLogger : MonoBehaviour
         header.Add("plan_time");
         header.Add("actual_age");
         header.Add("physics");
+        header.Add("est_progress");
+        header.Add("measured_rate");
+        header.Add("progress_rate");
+        header.Add("start_delay");
+        header.Add("started");
+        header.Add("limiting_joint");
+        header.Add("holding_deviation");
+        header.Add("start_given_up");
+        foreach (string j in JointNames) header.Add("max_speed_" + j);
         writer.WriteLine(string.Join(",", header));
 
         linesSinceFlush = 0;
