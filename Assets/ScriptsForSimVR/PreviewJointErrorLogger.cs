@@ -23,6 +23,8 @@ using UnityEngine;
 ///   started           : 今回の計画で実機が動き出していれば 1
 ///   limiting_joint    : 予測の間に速度上限に当たるとみなした関節 (-1: なし, 0: swing, 1: boom, 2: arm, 3: bucket)
 ///   holding_deviation : 計画をたどり終えて (または実行されないとみなして) 止まっているので、プレビューを実機に重ねていれば 1
+///   using_rate_profile: 似た計画で覚えたたどる速さを使って予測していれば 1 (0 なら ProgressRate で一定)
+///   remembered_plans  : 覚えている計画の数
 ///   start_given_up    : 予定の発進時刻を StartGiveUpTime 過ぎても動き出さないので、計画の実行を見込むのをやめていれば 1
 ///   max_speed_*       : 各関節の速度上限 (deg/s, 学習値)
 /// </summary>
@@ -155,6 +157,8 @@ public class PreviewJointErrorLogger : MonoBehaviour
         cols.Add(preview.LimitingJoint.ToString(IC));
         cols.Add(preview.HoldingDeviation ? "1" : "0");
         cols.Add(preview.StartGivenUp ? "1" : "0");
+        cols.Add(preview.UsingRememberedProfile ? "1" : "0");
+        cols.Add(preview.RememberedPlanCount.ToString(IC));
         for (int i = 0; i < 4; i++)
             cols.Add(preview.MaxJointSpeedDeg != null && i < preview.MaxJointSpeedDeg.Length ? F(preview.MaxJointSpeedDeg[i]) : "");
 
@@ -253,6 +257,8 @@ public class PreviewJointErrorLogger : MonoBehaviour
         header.Add("limiting_joint");
         header.Add("holding_deviation");
         header.Add("start_given_up");
+        header.Add("using_rate_profile");
+        header.Add("remembered_plans");
         foreach (string j in JointNames) header.Add("max_speed_" + j);
         writer.WriteLine(string.Join(",", header));
 

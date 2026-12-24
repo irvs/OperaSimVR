@@ -61,6 +61,23 @@ public class PrevForBackhoe : MonoBehaviour
     [Tooltip("計画をたどる速さが今の値から ProgressRate に移るまでの時定数 (s)。油圧の立ち上がり・止まるまでの遅れ")]
     public float RateTimeConstant = 0.5f;
 
+    [Header("似た計画のたどる速さを覚えて使う")]
+    [Tooltip("実機が計画をたどる速さは一定ではなく、計画の中の位置によって 0.3〜1.4 倍と大きく変わり、途中で止まって待つこともある。この変わり方は同じような計画では毎回ほぼ同じなので、" +
+             "実行し終えた計画ごとに「動き出してから計画の各位置に何秒で着いたか」を覚え、似た計画を受信したらそれに沿って予測する (待ち時間も含まれる)。似た計画がなければ ProgressRate で一定とみなす")]
+    public bool UseRememberedRateProfile = true;
+    [Tooltip("似た計画とみなす、関節角の差の上限 (deg)。計画を 8 等分した 9 点の関節角を比べる (掘る位置が少し違う程度の差は似た計画とみなす)")]
+    public float PlanMatchToleranceDeg = 45f;
+    [Tooltip("似た計画とみなす、計画の長さ (time_from_start の最後) の差の割合の上限")]
+    [Range(0f, 1f)] public float PlanMatchDurationRatio = 0.15f;
+    [Tooltip("覚えておく計画の数の上限 (古いものから忘れる)")]
+    public int MaxRememberedPlans = 20;
+    [Tooltip("実行し終えた計画を覚えるのに必要な、たどった割合 (計画の終点に対する進み具合)")]
+    [Range(0f, 1f)] public float RememberMinCoverage = 0.8f;
+    [Tooltip("確認用: 今の計画で、覚えた速さを使って予測しているか")]
+    public bool UsingRememberedProfile;
+    [Tooltip("確認用: 覚えている計画の数")]
+    public int RememberedPlanCount;
+
     [Header("発進遅れ (計画受信 = 動き出しの合図とみなす)")]
     [Tooltip("計画を受信してから実機が動き出すまでの遅れ (s)。LearnStartDelay が true なら実測から更新される")]
     public float StartDelay = 0.3f;
@@ -299,6 +316,16 @@ public class PrevForBackhoe : MonoBehaviour
         float tau = Mathf.Max(0.05f, RateTimeConstant);
         const float step = 0.05f;
         LimitingJoint = -1;
+        if (UsingRememberedProfile && Started && UseRememberedRateProfile)
+        {
+            // 似た計画で覚えた「各位置に着いた時刻」に沿って進める。今の位置に着いてから経った時間も数え、
+            // 覚えた計画でその位置に止まっていた時間 (待ち時間) の分までは、同じように待つとみなす
+            float tFirst = currentProfile.TimeToReach(EstimatedProgress);
+            float tLast = Mathf.Max(tFirst, currentProfile.TimeToLeave(EstimatedProgress + ProgressAdvanceStep));
+            float tNow = Mathf.Min(tFirst + (float)(progressSampleTime - progressReachedTime), tLast);
+            s = Mathf.Clamp(currentProfile.ProgressAt(tNow + (float)(tEnd - progressSampleTime)), EstimatedProgress, planEnd);
+            t = tEnd;
+        }
         while (t < tEnd - 1e-6 && s < planEnd)
         {
             float h = (float)Math.Min(step, tEnd - t);
@@ -344,6 +371,19 @@ public class PrevForBackhoe : MonoBehaviour
     void OnNewPlan(double now, bool received)
     {
         if (received) FinishSpeedLearning();
+
+        // 似た計画のたどる速さ: 前の計画を覚え、今の計画に似たものを探す。
+        // 途中から使い始めたとき (関節角の受信が途切れた後など) は、計画は変わっていないので探し直さない
+        if (received) RememberFinishedPlan();
+        progressTrack.Clear();
+        lastAdvanceProgress = 0f;
+        progressReachedTime = -1;
+        if (received || currentSignature == null)
+        {
+            currentSignature = PlanSignature(out currentDuration);
+            currentProfile = UseRememberedRateProfile ? FindRememberedProfile(currentSignature, currentDuration) : null;
+        }
+        UsingRememberedProfile = currentProfile != null;
 
         planRxTime = received ? now : playbackStartTime;
         progressHistory.Clear();
@@ -415,6 +455,12 @@ public class PrevForBackhoe : MonoBehaviour
 
         // たどる速さ = 直近 ProgressRateWindow 秒の s の変化 / 時間
         progressHistory.Add((sampleTime, best));
+        if (Started) progressTrack.Add((sampleTime, best));
+        if (best > lastAdvanceProgress + ProgressAdvanceStep || progressReachedTime < 0)
+        {
+            lastAdvanceProgress = best;
+            progressReachedTime = sampleTime;
+        }
         while (progressHistory.Count > 2 && progressHistory[1].time <= sampleTime - ProgressRateWindow) progressHistory.RemoveAt(0);
         double span = sampleTime - progressHistory[0].time;
         if (span >= 0.2)
@@ -551,6 +597,107 @@ public class PrevForBackhoe : MonoBehaviour
         PlanAt(s - h, tmpA);
         PlanAt(s + h, v);
         for (int j = 0; j < NJ; j++) v[j] = JointDelta(j, tmpA[j], v[j]) / (2 * h);
+    }
+
+    // ===========================================================================
+    // 似た計画のたどる速さ
+    // ===========================================================================
+    class RateProfile
+    {
+        public float Duration;     // 計画の長さ (s)
+        public double[] Signature; // 計画を 8 等分した 9 点の関節角 (rad, 9 × 4)
+        public float[] Progress;   // 動き出してから 0, 0.1, 0.2, ... s 後の進み具合 (計画上の時刻, 前に戻らない)
+
+        // 進み具合 s に初めて着いた時刻 (動き出してからの s)
+        public float TimeToReach(float s)
+        {
+            for (int i = 0; i < Progress.Length; i++) if (Progress[i] >= s) return i * ProfileStep;
+            return (Progress.Length - 1) * ProfileStep;
+        }
+        // 進み具合 s を超えて先に進んだ時刻 (それまでは s の手前で止まっていた)
+        public float TimeToLeave(float s)
+        {
+            for (int i = 0; i < Progress.Length; i++) if (Progress[i] >= s) return Mathf.Max(0, i - 1) * ProfileStep;
+            return (Progress.Length - 1) * ProfileStep;
+        }
+        // 動き出してから time 秒後の進み具合
+        public float ProgressAt(float time)
+        {
+            float x = Mathf.Clamp(time / ProfileStep, 0f, Progress.Length - 1);
+            int i = Mathf.Min((int)x, Progress.Length - 2);
+            if (i < 0) return Progress[0];
+            return Mathf.Lerp(Progress[i], Progress[i + 1], x - i);
+        }
+    }
+    const int SignaturePoints = 9;
+    const float ProfileStep = 0.1f;
+    const float ProgressAdvanceStep = 0.02f;   // 進み具合がこれ以上増えたら「進んだ」とみなす (計画上の時刻 s)
+    readonly List<RateProfile> rateProfiles = new List<RateProfile>();
+    RateProfile currentProfile;
+    double[] currentSignature;
+    float currentDuration;
+    readonly List<(double time, float s)> progressTrack = new List<(double, float)>();   // 今の計画で動き出してからの進み具合
+    float lastAdvanceProgress;        // 最後に進んだときの進み具合
+    double progressReachedTime = -1;  // その進み具合に着いた時刻
+
+    // 今の計画の特徴 (8 等分した 9 点の関節角)
+    double[] PlanSignature(out float duration)
+    {
+        duration = (float)PlanPosition[PlanPosition.Count - 1].time;
+        var sig = new double[SignaturePoints * NJ];
+        for (int k = 0; k < SignaturePoints; k++)
+        {
+            PlanAt(duration * k / (SignaturePoints - 1), tmpB);
+            for (int j = 0; j < NJ; j++) sig[k * NJ + j] = tmpB[j];
+        }
+        return sig;
+    }
+
+    // 覚えた計画のうち、今の計画に最も似たもの (なければ null)
+    RateProfile FindRememberedProfile(double[] sig, float duration)
+    {
+        RateProfile best = null;
+        double bestErr = double.MaxValue;
+        foreach (var p in rateProfiles)
+        {
+            if (Mathf.Abs(p.Duration - duration) > PlanMatchDurationRatio * duration) continue;
+            double err = 0;
+            for (int i = 0; i < sig.Length; i++)
+                err = Math.Max(err, Math.Abs(JointDelta(i % NJ, p.Signature[i], sig[i])));
+            err *= Mathf.Rad2Deg;
+            if (err < PlanMatchToleranceDeg && err < bestErr) { bestErr = err; best = p; }
+        }
+        return best;
+    }
+
+    // 実行し終えた計画の「動き出してから計画の各位置に何秒で着いたか」を覚える
+    void RememberFinishedPlan()
+    {
+        if (currentSignature == null || progressTrack.Count < 20 || currentDuration < 0.5f) return;
+        double t0 = progressTrack[0].time, t1 = progressTrack[progressTrack.Count - 1].time;
+        if (t1 - t0 < 2.0) return;
+
+        // 0.1 s ごとの進み具合 (前に戻らないよう、それまでの最大値をとる)
+        int n = (int)((t1 - t0) / ProfileStep) + 1;
+        var sv = new float[n];
+        int k = 0;
+        float sMax = 0f;
+        for (int i = 0; i < n; i++)
+        {
+            double t = t0 + i * ProfileStep;
+            while (k < progressTrack.Count - 2 && progressTrack[k + 1].time < t) k++;
+            var a = progressTrack[k];
+            var b = progressTrack[Math.Min(k + 1, progressTrack.Count - 1)];
+            double span = b.time - a.time;
+            float v = span > 1e-6 ? Mathf.Lerp(a.s, b.s, (float)((t - a.time) / span)) : b.s;
+            sMax = Mathf.Max(sMax, v);
+            sv[i] = sMax;
+        }
+        if (sMax < RememberMinCoverage * currentDuration) return;   // 途中までしか実行していない
+
+        rateProfiles.Add(new RateProfile { Duration = currentDuration, Signature = currentSignature, Progress = sv });
+        while (rateProfiles.Count > Mathf.Max(1, MaxRememberedPlans)) rateProfiles.RemoveAt(0);
+        RememberedPlanCount = rateProfiles.Count;
     }
 
     // 計画上の時刻 s から終点までに、各関節が動く角度の最大値 (deg)
