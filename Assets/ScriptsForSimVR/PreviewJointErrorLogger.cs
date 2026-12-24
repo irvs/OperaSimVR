@@ -9,6 +9,7 @@ using UnityEngine;
 /// 実機 (JointSubscriber を持つオブジェクト) にアタッチする。プレビューは PrevForBackhoe を想定。
 ///
 /// 関節の順番は swing, boom, arm, bucket。角度はすべてトピックと同じ定義 (オフセット適用前) を deg に直したもの。
+/// swing の角度 (actual / preview / past_preview) は -180〜180° に折り返して記録する。
 /// 誤差はすべて符号付きで「プレビュー − 実機」(deg)。swing は ±180° に折り返す。
 ///   inst_err_*  : 同時刻の誤差   preview(t)     - actual(t)  … 画面上で見えているずれ
 ///   pred_err_*  : 予測誤差       preview(t - T) - actual(t)  … T 秒前に表示した予測が実際に当たったか
@@ -99,6 +100,9 @@ public class PreviewJointErrorLogger : MonoBehaviour
             actual[i] = (float)(machineJoints.JointPositions[i] * Mathf.Rad2Deg);
             prev[i] = (float)(preview.PreviewJoints[i] * Mathf.Rad2Deg);
         }
+        // swing は実機・プレビューとも -180〜180° にそろえて記録する
+        actual[0] = WrapDeg(actual[0]);
+        prev[0] = WrapDeg(prev[0]);
 
         float horizon = HorizonOverride > 0f ? HorizonOverride : (float)preview.LeadTime;
 
@@ -133,6 +137,7 @@ public class PreviewJointErrorLogger : MonoBehaviour
 
         if (TryGetPreviewAt(now - horizon, out float[] past))
         {
+            past[0] = WrapDeg(past[0]);
             float[] predErr = Diff(past, actual);
             Array.Copy(predErr, LastPredictError, 4);
             foreach (float v in past) cols.Add(F(v));
@@ -179,6 +184,9 @@ public class PreviewJointErrorLogger : MonoBehaviour
         for (int i = 1; i < 4; i++) d[i] = preview[i] - actual[i];
         return d;
     }
+
+    // 角度を -180〜180° に折り返す
+    static float WrapDeg(float deg) => Mathf.DeltaAngle(0f, deg);
 
     static float Norm(float[] v)
     {
