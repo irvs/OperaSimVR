@@ -28,6 +28,8 @@ using UnityEngine;
 ///   remembered_plans  : 覚えている計画の数
 ///   start_given_up    : 予定の発進時刻を StartGiveUpTime 過ぎても動き出さないので、計画の実行を見込むのをやめていれば 1
 ///   max_speed_*       : 各関節の速度上限 (deg/s, 学習値)
+///   received_plan_*   : 受信した軌道計画を、受信時刻を開始時刻として再生したときの今の関節角 (deg, 予測なし)。swing は -180〜180°
+///   plan_elapsed      : 計画を受信してからの経過時間 (s)。計画の長さを過ぎると received_plan_* は最後の姿勢のまま
 /// </summary>
 public class PreviewJointErrorLogger : MonoBehaviour
 {
@@ -52,6 +54,7 @@ public class PreviewJointErrorLogger : MonoBehaviour
     public string CurrentFilePath;
 
     static readonly string[] JointNames = { "swing", "boom", "arm", "bucket" };
+    readonly double[] planQ = new double[4];
 
     JointSubscriber machineJoints;
     ModeSelector mode;
@@ -167,6 +170,21 @@ public class PreviewJointErrorLogger : MonoBehaviour
         for (int i = 0; i < 4; i++)
             cols.Add(preview.MaxJointSpeedDeg != null && i < preview.MaxJointSpeedDeg.Length ? F(preview.MaxJointSpeedDeg[i]) : "");
 
+        // 受信した軌道計画 (受信時刻を開始時刻として再生)
+        if (preview.TryGetReceivedPlanNow(planQ, out double planElapsed))
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                float v = (float)(planQ[i] * Mathf.Rad2Deg);
+                cols.Add(F(i == 0 ? WrapDeg(v) : v));
+            }
+            cols.Add(planElapsed.ToString("F4", IC));
+        }
+        else
+        {
+            for (int i = 0; i < 5; i++) cols.Add("");
+        }
+
         writer.WriteLine(string.Join(",", cols));
 
         if (++linesSinceFlush >= 30)
@@ -268,6 +286,8 @@ public class PreviewJointErrorLogger : MonoBehaviour
         header.Add("using_rate_profile");
         header.Add("remembered_plans");
         foreach (string j in JointNames) header.Add("max_speed_" + j);
+        foreach (string j in JointNames) header.Add("received_plan_" + j);
+        header.Add("plan_elapsed");
         writer.WriteLine(string.Join(",", header));
 
         linesSinceFlush = 0;

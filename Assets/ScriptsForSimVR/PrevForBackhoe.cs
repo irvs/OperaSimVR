@@ -230,6 +230,20 @@ public class PrevForBackhoe : MonoBehaviour
         HasPreviewJoints = true;
     }
 
+    /// <summary>
+    /// 受信した軌道計画を、受信時刻を開始時刻 (計画の time = 0) として再生したときの、今の関節角 (rad) と経過時間 (s)。
+    /// 計画の終わりを過ぎたら最後の姿勢。まだ計画を受信していなければ false
+    /// </summary>
+    public bool TryGetReceivedPlanNow(double[] q, out double elapsed)
+    {
+        elapsed = 0;
+        var plan = PlanPosition;
+        if (plan == null || plan.Count == 0 || playbackStartTime < 0 || plan[0].joints.Count < NJ || q == null || q.Length < NJ) return false;
+        elapsed = Time.timeAsDouble - playbackStartTime;
+        PlanAt((float)elapsed, q);
+        return true;
+    }
+
     void ApplyJointAngles(IList<double> joints)
     {
         // ラジアン→度に変換
